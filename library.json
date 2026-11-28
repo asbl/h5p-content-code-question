@@ -2,7 +2,7 @@
   "title": "Code Question",
   "description": "Base Class for Code Questions",
   "majorVersion": 6,
-  "minorVersion": 142,
+  "minorVersion": 143,
   "patchVersion": 0,
   "runnable": 0,
   "coreApi": {

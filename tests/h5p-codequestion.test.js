@@ -2501,11 +2501,74 @@ describe('Hint cascade', () => {
     hintSettings,
   }, 1, previousState ? { previousState } : {});
 
+  it('registers the hint button hidden before the first wrong answer', () => {
+    const question = createHintQuestion({
+      enableHints: true,
+      hints: ['Hint one'],
+    });
+    question.addButton = vi.fn();
+    question.updateHintButtonState = vi.fn();
+
+    question.addHintButton();
+
+    expect(question.addButton).toHaveBeenCalledWith(
+      'hint',
+      expect.any(String),
+      expect.any(Function),
+      false,
+    );
+  });
+
+  it('registers a persisted hint button as visible', () => {
+    const question = createHintQuestion({
+      enableHints: true,
+      hints: ['Hint one'],
+    }, { hintsUnlocked: true });
+    question.addButton = vi.fn();
+    question.updateHintButtonState = vi.fn();
+
+    question.addHintButton();
+
+    expect(question.addButton).toHaveBeenCalledWith(
+      'hint',
+      expect.any(String),
+      expect.any(Function),
+      true,
+    );
+  });
+
+  it('keeps hints locked until the first wrong answer', () => {
+    const question = createHintQuestion({
+      enableHints: true,
+      hints: ['Think about the loop bounds.'],
+    });
+    question.resizeActionHandler = vi.fn();
+    question.showButton = vi.fn();
+
+    expect(question.hintCascade.isEnabled()).toBe(true);
+    expect(question.hintCascade.isAvailable()).toBe(false);
+    expect(question.hintCascade.hasUnrevealedHints()).toBe(false);
+
+    question.hintAction();
+    expect(question.hintCascade.getHintsRevealed()).toBe(0);
+    expect(question.showButton).not.toHaveBeenCalled();
+
+    question.applyScoreFeedback = vi.fn();
+    question.showRetryAfterCheck = vi.fn();
+    question.sendCompletedEvent = vi.fn();
+    question.scheduleEvaluationFrameSync = vi.fn();
+    question.evaluate();
+
+    expect(question.hintCascade.isUnlocked()).toBe(true);
+    expect(question.hintCascade.isAvailable()).toBe(true);
+    expect(question.showButton).toHaveBeenCalledWith('hint');
+  });
+
   it('reveals authored hints one by one and reports usage via xAPI', () => {
     const question = createHintQuestion({
       enableHints: true,
       hints: ['Think about the loop bounds.', 'Use len(numbers).'],
-    });
+    }, { hintsUnlocked: true });
     question.resizeActionHandler = vi.fn();
 
     expect(question.hintCascade.isEnabled()).toBe(true);
@@ -2518,7 +2581,7 @@ describe('Hint cascade', () => {
     question.hintAction();
     expect(question.hintCascade.getHintsRevealed()).toBe(2);
 
-    expect(question.getState()).toEqual({ hintsRevealed: 2 });
+    expect(question.getState()).toEqual({ hintsUnlocked: true, hintsRevealed: 2 });
     expect(question.buildResultStatement().extensions)
       .toEqual({ 'https://opencoding.de/xapi/extension/hints-revealed': 2 });
   });
@@ -2527,10 +2590,164 @@ describe('Hint cascade', () => {
     const question = createHintQuestion({
       enableHints: true,
       hints: ['Hint one', 'Hint two'],
-    }, { hintsRevealed: 1 });
+    }, { hintsRevealed: 1, hintsUnlocked: true });
 
     expect(question.hintCascade.getHintsRevealed()).toBe(1);
     expect(question.hintCascade.hasUnrevealedHints()).toBe(true);
+  });
+
+  it('unlocks hints for partially correct submissions with partial credit', () => {
+    const results = {
+      getScore: () => 1,
+      getMaxScore: () => 2,
+      getRelativeScore: () => 0.5,
+    };
+    mocks.createTester.mockReturnValue({
+      getScore: () => 0,
+      results,
+      view: { getDOM: () => document.createElement('div') },
+    });
+
+    const question = new CodeQuestion({
+      gradingSettings: { gradingMethod: 'ioTestCases', partialCredit: true },
+      hintSettings: { enableHints: true, hints: ['Hint one'] },
+    }, 1);
+    question.applyScoreFeedback = vi.fn();
+    question.showRetryAfterCheck = vi.fn();
+    question.sendCompletedEvent = vi.fn();
+    question.scheduleEvaluationFrameSync = vi.fn();
+    question.showButton = vi.fn();
+
+    expect(question.success()).toBe(true);
+    expect(question.isTaskSolved()).toBe(false);
+
+    question.evaluate();
+
+    expect(question.hintCascade.isAvailable()).toBe(true);
+    expect(question.failedChecks).toBe(1);
+  });
+
+  it('does not unlock hints after a fully correct partial-credit submission', () => {
+    const results = {
+      getScore: () => 2,
+      getMaxScore: () => 2,
+      getRelativeScore: () => 1,
+    };
+    mocks.createTester.mockReturnValue({
+      getScore: () => 1,
+      results,
+      view: { getDOM: () => document.createElement('div') },
+    });
+
+    const question = new CodeQuestion({
+      gradingSettings: { gradingMethod: 'ioTestCases', partialCredit: true },
+      hintSettings: { enableHints: true, hints: ['Hint one'] },
+    }, 1);
+    question.applyScoreFeedback = vi.fn();
+    question.showRetryAfterCheck = vi.fn();
+    question.sendCompletedEvent = vi.fn();
+    question.scheduleEvaluationFrameSync = vi.fn();
+    question.showButton = vi.fn();
+
+    question.evaluate();
+
+    expect(question.hintCascade.isAvailable()).toBe(false);
+    expect(question.failedChecks).toBe(0);
+  });
+
+  it('synchronizes the hint button state after H5P attaches it', () => {
+    vi.useFakeTimers();
+
+    try {
+      const question = createHintQuestion({
+        enableHints: true,
+        hints: ['Hint one'],
+      });
+      question.showButton = vi.fn();
+      question.updateHintButtonState = vi.fn();
+
+      question.unlockHintsAfterWrongAnswer();
+      expect(question.showButton).toHaveBeenCalledWith('hint');
+      expect(question.updateHintButtonState).not.toHaveBeenCalled();
+
+      vi.runAllTimers();
+
+      expect(question.updateHintButtonState).toHaveBeenCalledTimes(1);
+    }
+    finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('renders hints as markdown and announces them via a live region', () => {
+    const originalMarkdown = H5P.Markdown;
+    H5P.Markdown = class MarkdownMock {
+      constructor(text) {
+        this.text = text;
+      }
+
+      getMarkdownDiv() {
+        const div = document.createElement('div');
+        div.innerHTML = `<strong>${this.text}</strong>`;
+        return div;
+      }
+    };
+
+    try {
+      const question = createHintQuestion({
+        enableHints: true,
+        hints: ['Hint one'],
+      }, { hintsUnlocked: true });
+      question.resizeActionHandler = vi.fn();
+      question.appendResolvedMarkdown = (container, markdown) => {
+        container.append(markdown.getMarkdownDiv());
+      };
+
+      question.hintAction();
+
+      const panel = question.hintCascade.panelElement;
+      expect(panel.getAttribute('aria-live')).toBe('polite');
+      expect(panel.querySelector('.codequestion-hints__item strong')?.textContent)
+        .toBe('Hint one');
+    }
+    finally {
+      H5P.Markdown = originalMarkdown;
+    }
+  });
+
+  it('treats persisted failed checks from older states as unlocked', () => {
+    const question = createHintQuestion({
+      enableHints: true,
+      hints: ['Hint one'],
+    }, { failedChecks: 1 });
+
+    expect(question.hintCascade.isUnlocked()).toBe(true);
+    expect(question.hintCascade.isAvailable()).toBe(true);
+  });
+
+  it('unlocks hints for answer-form tasks after a wrong selection', () => {
+    const question = new CodeQuestion({
+      contentType: 'text_only',
+      gradingSettings: {
+        gradingMethod: 'multipleChoice',
+        multipleChoice: {
+          choices: [{ text: 'Wrong', correct: false }, { text: 'Right', correct: true }],
+        },
+      },
+      hintSettings: { enableHints: true, hints: ['Hint one'] },
+    }, 1);
+    question.showButton = vi.fn();
+    question.applyScoreFeedback = vi.fn();
+    question.sendCompletedEvent = vi.fn();
+    question.scheduleEvaluationFrameSync = vi.fn();
+    question.showRetryAfterCheck = vi.fn();
+    question.multipleChoiceMode.selectedChoices = new Set(['0']);
+
+    question.evaluate();
+
+    expect(question.hintCascade.isAvailable()).toBe(true);
+    expect(question.failedChecks).toBe(0);
+    expect(question.showButton).toHaveBeenCalledWith('hint');
   });
 
   it('stays inactive without authored hints', () => {

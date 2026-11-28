@@ -2,9 +2,11 @@ import { getCodeQuestionL10nValue, tCodeQuestion } from './codequestion-l10n';
 
 /**
  * Didactic hint cascade: authors provide up to N hints ordered from
- * conceptual to strategic to partial solution. Learners reveal them one by
- * one via a hint button; the number of revealed hints is persisted and
- * reported through xAPI so teachers can see how much scaffolding was used.
+ * conceptual to strategic to partial solution. The hint button stays hidden
+ * until the learner has submitted at least one wrong answer; afterwards the
+ * learner can reveal the hints one by one. The unlock flag and the number of
+ * revealed hints are persisted and reported through xAPI so teachers can see
+ * how much scaffolding was used.
  */
 export default class HintCascade {
   /**
@@ -17,6 +19,11 @@ export default class HintCascade {
     this.enabled = rawSettings?.enableHints === true;
     this.hints = this.normalizeHints(rawSettings);
     this.hintsRevealed = this.normalizeRevealedCount(previousState?.hintsRevealed);
+    // Older persisted states only carry failedChecks for code tasks. Treat
+    // those as unlocked so existing learners keep their hint access.
+    this.unlocked = previousState?.hintsUnlocked === true
+      || Number(previousState?.failedChecks) > 0
+      || Number(previousState?.hintsRevealed) > 0;
     this.panelElement = null;
   }
 
@@ -58,12 +65,42 @@ export default class HintCascade {
   }
 
   /**
+   * Indicates whether the learner has earned access to the hints by
+   * submitting a wrong answer at least once.
+   * @returns {boolean} True once a wrong answer has been submitted.
+   */
+  isUnlocked() {
+    return this.unlocked;
+  }
+
+  /**
+   * Unlocks the hint cascade after the first wrong answer.
+   * @returns {boolean} True when this call unlocked the cascade.
+   */
+  unlock() {
+    if (this.unlocked) {
+      return false;
+    }
+
+    this.unlocked = true;
+    return true;
+  }
+
+  /**
+   * Indicates whether the hint button may be shown and hints may be revealed.
+   * @returns {boolean} True when hints are enabled and unlocked.
+   */
+  isAvailable() {
+    return this.isEnabled() && this.unlocked;
+  }
+
+  /**
    * Indicates whether another unrevealed hint is available.
-   * @returns {boolean} True when the cascade is enabled and the learner can
+   * @returns {boolean} True when the cascade is unlocked and the learner can
    * reveal another hint.
    */
   hasUnrevealedHints() {
-    return this.isEnabled() && this.hintsRevealed < this.hints.length;
+    return this.isAvailable() && this.hintsRevealed < this.hints.length;
   }
 
   getHintsRevealed() {
@@ -83,6 +120,9 @@ export default class HintCascade {
     const panel = document.createElement('div');
     panel.className = 'codequestion-hints';
     panel.hidden = true;
+    // Announce newly revealed hints to screen readers without stealing focus
+    // from the hint button.
+    panel.setAttribute('aria-live', 'polite');
 
     const title = document.createElement('p');
     title.className = 'codequestion-hints__title';
@@ -119,8 +159,29 @@ export default class HintCascade {
 
     const item = document.createElement('li');
     item.className = 'codequestion-hints__item';
-    item.textContent = this.hints[index];
+    this.renderHintText(item, this.hints[index]);
     list.append(item);
+  }
+
+  /**
+   * Renders a hint as Markdown when the host provides a renderer, so authors
+   * can use emphasis, lists and code fences as advertised by the editor
+   * widget. Falls back to plain text when Markdown is unavailable.
+   * @param {HTMLElement} container List item receiving the hint.
+   * @param {string} text Authored hint text.
+   * @returns {void}
+   */
+  renderHintText(container, text) {
+    const hasMarkdown = typeof H5P !== 'undefined' && typeof H5P.Markdown === 'function';
+    const canAppendMarkdown = typeof this.question.appendResolvedMarkdown === 'function';
+
+    if (hasMarkdown && canAppendMarkdown) {
+      const markdown = new H5P.Markdown(text, this.question.getMarkdownOptions?.() || {});
+      this.question.appendResolvedMarkdown(container, markdown);
+      return;
+    }
+
+    container.textContent = text;
   }
 
   /**
@@ -128,7 +189,7 @@ export default class HintCascade {
    * @returns {boolean} True when a new hint was revealed.
    */
   revealNextHint() {
-    if (!this.isEnabled() || !this.hasUnrevealedHints()) {
+    if (!this.hasUnrevealedHints()) {
       return false;
     }
 

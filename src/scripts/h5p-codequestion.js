@@ -642,8 +642,12 @@ export default class CodeQuestion extends H5P.Question {
       this.shortAnswerMode.setLocked(true);
     }
 
-    if (!this.success() && !this.isAnswerFormQuestion()) {
-      this.trackFailedCheck();
+    if (!this.isTaskSolved()) {
+      this.unlockHintsAfterWrongAnswer();
+
+      if (!this.isAnswerFormQuestion()) {
+        this.trackFailedCheck();
+      }
     }
 
     this.showRetryAfterCheck();
@@ -652,6 +656,26 @@ export default class CodeQuestion extends H5P.Question {
     this.sendCompletedEvent();
 
     this.scheduleEvaluationFrameSync();
+  }
+
+  /**
+   * Unlocks the hint cascade after the first wrong answer and reveals its
+   * button. Hints stay hidden until the learner has actually tried the task,
+   * so they are a scaffold after a failed attempt rather than a shortcut
+   * before the first try.
+   * @returns {void}
+   */
+  unlockHintsAfterWrongAnswer() {
+    if (!this.hintCascade?.isEnabled() || !this.hintCascade.unlock()) {
+      return;
+    }
+
+    this.showButton?.('hint');
+
+    // H5P.Question attaches shown buttons on its next timer tick. The button
+    // is still detached here, so its title and disabled state can only be
+    // synchronized after that tick.
+    setTimeout(() => this.updateHintButtonState(), 0);
   }
 
   /**
@@ -975,6 +999,10 @@ export default class CodeQuestion extends H5P.Question {
       state.shortAnswer = this.shortAnswerMode.value;
     }
 
+    if (this.hintCascade?.isEnabled() && this.hintCascade.isUnlocked()) {
+      state.hintsUnlocked = true;
+    }
+
     if (this.hintCascade?.isEnabled() && this.hintCascade.getHintsRevealed() > 0) {
       state.hintsRevealed = this.hintCascade.getHintsRevealed();
     }
@@ -1069,7 +1097,14 @@ export default class CodeQuestion extends H5P.Question {
       return;
     }
 
-    this.addButton('hint', this.hintCascade.getButtonLabel(), () => this.hintAction());
+    // Registered from the start so it can be shown after the first wrong
+    // answer, but hidden until the learner has earned the hints.
+    this.addButton(
+      'hint',
+      this.hintCascade.getButtonLabel(),
+      () => this.hintAction(),
+      this.hintCascade.isAvailable(),
+    );
     this.updateHintButtonState();
   }
 
@@ -1690,6 +1725,47 @@ export default class CodeQuestion extends H5P.Question {
 
   success() {
     return this.getScore() > 0;
+  }
+
+  /**
+   * Indicates whether the learner fully solved the task. Unlike `success()`,
+   * this ignores partial credit and late-submission caps: an almost-correct
+   * attempt still counts as failed for didactic scaffolding such as hints and
+   * the worked example.
+   * @returns {boolean} True when the current answer is fully correct.
+   */
+  isTaskSolved() {
+    if (this.isMultipleChoiceQuestion()) {
+      return this.multipleChoiceMode.hasCorrectSelection();
+    }
+
+    if (this.isSortQuestion()) {
+      return this.sortItemsMode.hasCorrectOrder();
+    }
+
+    if (this.isParsonsQuestion()) {
+      return this.parsonsMode.hasCorrectOrder();
+    }
+
+    if (this.isMatchingQuestion()) {
+      return this.matchingMode.hasCorrectMatching();
+    }
+
+    if (this.isShortAnswerQuestion()) {
+      return this.shortAnswerMode.isCorrect();
+    }
+
+    if (!this.codeTester) {
+      return this.passed === true;
+    }
+
+    if (this.usesPartialCredit()) {
+      return typeof this.codeTester.results?.getRelativeScore === 'function'
+        && this.codeTester.results.getRelativeScore() >= 1;
+    }
+
+    return typeof this.codeTester.getScore === 'function'
+      && this.codeTester.getScore() >= 1;
   }
 
   isLateSubmission() {

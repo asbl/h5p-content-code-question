@@ -43,6 +43,31 @@ their own, differently-shaped `solution`/`bySolution` wiring because their
 runtimes prepare the reference output differently — check the subclass's
 own `*-question.js` before assuming the shared field is enough).
 
+## Didactic hints
+
+`params.hintSettings` drives the hint cascade in `hint-cascade.js`. The
+hint button stays hidden until the learner submits the first wrong answer;
+afterwards each click reveals the next authored hint. The unlock flag and
+the revealed count are persisted via `getState()` and reported through the
+xAPI `hints-revealed` extension.
+
+Every runnable subclass must expose this group in its own `semantics.json`
+(and keep the editor translation files in sync, see step 3 below):
+
+```json
+{
+  "name": "hintSettings",
+  "type": "group",
+  "fields": [
+    { "name": "enableHints", "type": "boolean", "default": false },
+    { "name": "hints", "type": "list", "field": { "name": "hint", "type": "text" } }
+  ]
+}
+```
+
+Without it, authors can never configure hints even though the base-class
+code works. The same applies to `workedExampleSettings`.
+
 ## Adding a grading method / option to a subclass
 
 1. Add the `gradingMethod` select option (`value`/`label`) in the subclass's
