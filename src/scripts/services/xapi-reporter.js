@@ -38,9 +38,12 @@ export default class XAPIReporter {
     };
 
     if (question.hintCascade?.isEnabled()) {
+      const hints = question.hintCascade;
       result.extensions = {
         ...result.extensions,
-        'https://opencoding.de/xapi/extension/hints-revealed': question.hintCascade.getHintsRevealed(),
+        'https://opencoding.de/xapi/extension/hints-revealed': hints.getHintsRevealed(),
+        'https://opencoding.de/xapi/extension/hints-unlocked': hints.isUnlocked(),
+        'https://opencoding.de/xapi/extension/hints-total': Array.isArray(hints.hints) ? hints.hints.length : 0,
       };
     }
 

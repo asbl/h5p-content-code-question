@@ -2,6 +2,11 @@ import { describe, expect, it, vi } from 'vitest';
 
 import XAPIReporter from '../src/scripts/services/xapi-reporter';
 
+/**
+ * Builds a minimal question double for xAPI statement tests.
+ * @param {object} [overrides] Question properties to override.
+ * @returns {object} Fake question instance.
+ */
 function createQuestion(overrides = {}) {
   const statement = {
     object: { id: 'https://example.org/activity/1', definition: {} },
@@ -97,5 +102,52 @@ describe('XAPIReporter test case events', () => {
 
     expect(() => reporter.sendTestCaseEvent(0, true, {})).not.toThrow();
     expect(question.trigger).not.toHaveBeenCalled();
+  });
+});
+
+describe('XAPIReporter hint cascade extensions', () => {
+  const hintCascade = (overrides = {}) => ({
+    hints: ['Hint one', 'Hint two', 'Hint three'],
+    isEnabled: () => true,
+    isUnlocked: () => false,
+    getHintsRevealed: () => 0,
+    ...overrides,
+  });
+
+  const build = (cascade) => {
+    const question = createQuestion(cascade ? { hintCascade: cascade } : {});
+    return new XAPIReporter(question).buildResultStatement();
+  };
+
+  it('omits hint extensions when the cascade is not configured', () => {
+    expect(build(null).extensions).toBeUndefined();
+    expect(build(hintCascade({ isEnabled: () => false })).extensions).toBeUndefined();
+  });
+
+  it('reports locked hints as zero revealed but available', () => {
+    expect(build(hintCascade()).extensions).toEqual({
+      'https://opencoding.de/xapi/extension/hints-revealed': 0,
+      'https://opencoding.de/xapi/extension/hints-unlocked': false,
+      'https://opencoding.de/xapi/extension/hints-total': 3,
+    });
+  });
+
+  it('distinguishes unlocked but unused hints from locked hints', () => {
+    expect(build(hintCascade({ isUnlocked: () => true })).extensions).toEqual({
+      'https://opencoding.de/xapi/extension/hints-revealed': 0,
+      'https://opencoding.de/xapi/extension/hints-unlocked': true,
+      'https://opencoding.de/xapi/extension/hints-total': 3,
+    });
+  });
+
+  it('reports revealed hints together with unlock state and total', () => {
+    expect(build(hintCascade({
+      isUnlocked: () => true,
+      getHintsRevealed: () => 2,
+    })).extensions).toEqual({
+      'https://opencoding.de/xapi/extension/hints-revealed': 2,
+      'https://opencoding.de/xapi/extension/hints-unlocked': true,
+      'https://opencoding.de/xapi/extension/hints-total': 3,
+    });
   });
 });

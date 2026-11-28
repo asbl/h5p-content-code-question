@@ -2582,8 +2582,11 @@ describe('Hint cascade', () => {
     expect(question.hintCascade.getHintsRevealed()).toBe(2);
 
     expect(question.getState()).toEqual({ hintsUnlocked: true, hintsRevealed: 2 });
-    expect(question.buildResultStatement().extensions)
-      .toEqual({ 'https://opencoding.de/xapi/extension/hints-revealed': 2 });
+    expect(question.buildResultStatement().extensions).toEqual({
+      'https://opencoding.de/xapi/extension/hints-revealed': 2,
+      'https://opencoding.de/xapi/extension/hints-unlocked': true,
+      'https://opencoding.de/xapi/extension/hints-total': 2,
+    });
   });
 
   it('restores the revealed hint count across reloads', () => {

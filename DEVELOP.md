@@ -48,8 +48,18 @@ own `*-question.js` before assuming the shared field is enough).
 `params.hintSettings` drives the hint cascade in `hint-cascade.js`. The
 hint button stays hidden until the learner submits the first wrong answer;
 afterwards each click reveals the next authored hint. The unlock flag and
-the revealed count are persisted via `getState()` and reported through the
-xAPI `hints-revealed` extension.
+the revealed count are persisted via `getState()` and reported through
+these xAPI extensions:
+
+| Extension | Meaning |
+|---|---|
+| `hints-revealed` | Number of hints the learner actually opened |
+| `hints-unlocked` | Whether the learner had access after a wrong answer |
+| `hints-total` | Number of authored hints, for normalizing usage |
+
+All three are omitted when hints are not configured. This keeps "no hints
+available", "hints locked" and "unlocked but unused" distinguishable in
+learning analytics.
 
 Every runnable subclass must expose this group in its own `semantics.json`
 (and keep the editor translation files in sync, see step 3 below):
