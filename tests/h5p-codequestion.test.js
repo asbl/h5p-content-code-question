@@ -1941,6 +1941,23 @@ describe('CodeQuestion', () => {
     expect(question.currentSortOrder.sort()).toEqual(['item_0', 'item_1', 'item_2']);
   });
 
+  it('reports and saves the sort order after H5P flattened the prototype', () => {
+    const question = new CodeQuestion({
+      gradingSettings: {
+        gradingMethod: 'sortItems',
+        sortItems: { items: [{ text: 'First' }, { text: 'Second' }] },
+      },
+    }, 1);
+    question.sortItemsMode.currentSortOrder = ['item_1', 'item_0'];
+    question.answerGiven = true;
+    // H5P replaces the prototype with a jQuery.extend copy, which loses the
+    // non-enumerable class accessors.
+    Object.defineProperty(question, 'currentSortOrder', { value: undefined });
+
+    expect(question.xapiReporter.getResponse()).toBe('item_1[,]item_0');
+    expect(question.getState().sortOrder).toEqual(['item_1', 'item_0']);
+  });
+
   it('requires the exact original order for sort grading', () => {
     const question = new CodeQuestion({
       gradingSettings: {

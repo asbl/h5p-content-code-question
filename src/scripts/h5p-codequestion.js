@@ -984,7 +984,7 @@ export default class CodeQuestion extends H5P.Question {
     }
 
     if (this.isSortQuestion() && this.answerGiven) {
-      state.sortOrder = this.currentSortOrder;
+      state.sortOrder = this.sortItemsMode.currentSortOrder;
     }
 
     if (this.isParsonsQuestion() && this.answerGiven) {
@@ -1446,6 +1446,9 @@ export default class CodeQuestion extends H5P.Question {
    *  mode classes' own DOM handlers) can keep addressing state the way
    *  they did before the multipleChoice/sortItems grading methods were
    *  extracted into MultipleChoiceMode/SortItemsMode. See DEVELOP.md.
+   *
+   *  Do not use these accessors in runtime code: H5P copies the prototype with
+   *  jQuery.extend, which drops them. Address the mode object instead.
    * ------------------------------------------------------------------ */
 
   get multipleChoice() {

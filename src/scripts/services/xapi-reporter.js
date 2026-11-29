@@ -62,7 +62,7 @@ export default class XAPIReporter {
     }
 
     if (question.isSortQuestion()) {
-      return question.currentSortOrder.join('[,]');
+      return question.sortItemsMode.currentSortOrder.join('[,]');
     }
 
     if (question.isParsonsQuestion()) {
