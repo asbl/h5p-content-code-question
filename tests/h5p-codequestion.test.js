@@ -2710,8 +2710,77 @@ describe('Parsons grading', () => {
 
     const byId = (id) => question.parsonsMode.parsonsItemElements.get(id);
     expect(byId('line_0').classList.contains('codequestion-parsons-item--correct')).toBe(true);
-    expect(byId('line_2').classList.contains('codequestion-parsons-item--incorrect')).toBe(true);
+    expect(byId('line_2').classList.contains('codequestion-parsons-item--correct')).toBe(true);
     expect(byId('line_1').classList.contains('codequestion-parsons-item--incorrect')).toBe(true);
+  });
+
+  it('marks a rotation by its longest correct run instead of by position', () => {
+    // Authored A, B, C, D against the arrangement D, A, B, C: position-wise
+    // everything is wrong, but only D has to move.
+    const question = createParsonsQuestion();
+    question.setContent = vi.fn();
+    question.addButton = vi.fn();
+
+    question.registerDomElements();
+    question.parsonsMode.currentParsonsOrder = ['line_3', 'line_0', 'line_1', 'line_2'];
+
+    question.parsonsMode.applyFeedback();
+
+    const byId = (id) => question.parsonsMode.parsonsItemElements.get(id);
+    expect(byId('line_0').classList.contains('codequestion-parsons-item--correct')).toBe(true);
+    expect(byId('line_1').classList.contains('codequestion-parsons-item--correct')).toBe(true);
+    expect(byId('line_2').classList.contains('codequestion-parsons-item--correct')).toBe(true);
+    expect(byId('line_3').classList.contains('codequestion-parsons-item--incorrect')).toBe(true);
+  });
+
+  it('marks a displaced block red as a unit', () => {
+    const question = createParsonsQuestion({
+      gradingSettings: {
+        gradingMethod: 'parsons',
+        parsons: {
+          lines: [
+            { code: 'a = 1', orderGroup: 'block_1' },
+            { code: 'b = 2', orderGroup: 'block_1' },
+            { code: 'print(a, b)' },
+          ],
+        },
+      },
+    });
+    question.setContent = vi.fn();
+    question.addButton = vi.fn();
+
+    question.registerDomElements();
+    question.parsonsMode.currentParsonsOrder = ['line_2', 'line_0', 'line_1'];
+
+    question.parsonsMode.applyFeedback();
+
+    const byId = (id) => question.parsonsMode.parsonsItemElements.get(id);
+    ['line_0', 'line_1', 'line_2'].forEach((id) => {
+      expect(byId(id).classList.contains('codequestion-parsons-item--incorrect')).toBe(true);
+    });
+  });
+
+  it('keeps identical lines interchangeable in feedback', () => {
+    const question = createParsonsQuestion({
+      gradingSettings: {
+        gradingMethod: 'parsons',
+        parsons: {
+          lines: [{ code: '    pass' }, { code: '    pass' }, { code: 'print(1)' }],
+        },
+      },
+    });
+    question.setContent = vi.fn();
+    question.addButton = vi.fn();
+
+    question.registerDomElements();
+    question.parsonsMode.currentParsonsOrder = ['line_1', 'line_0', 'line_2'];
+
+    question.parsonsMode.applyFeedback();
+
+    const byId = (id) => question.parsonsMode.parsonsItemElements.get(id);
+    ['line_0', 'line_1', 'line_2'].forEach((id) => {
+      expect(byId(id).classList.contains('codequestion-parsons-item--correct')).toBe(true);
+    });
   });
 
   it('persists Parsons order state and exposes sequencing xAPI metadata', () => {

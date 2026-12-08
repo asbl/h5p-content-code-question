@@ -64,6 +64,11 @@ one authoring order can now be one of several correct orders, the xAPI
 `correctResponsesPattern` still reports the authored order; `success` comes
 from the score, which accepts equivalent arrangements.
 
+Feedback after a check marks the longest run of slots that already stand in
+their authored relative order; the slots outside it have to move. Scoring
+itself stays all-or-nothing: an almost-correct attempt still scores 0, it
+just no longer looks completely wrong.
+
 Add the field to any subclass that exposes `parsons`, mirror it in the
 `language/*.json` files, and bump the pinned `H5P.CodeQuestion` version so
 subclasses cannot run with a base class that ignores `orderGroup`.

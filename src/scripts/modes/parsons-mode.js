@@ -16,6 +16,52 @@ function sameCodeMultiset(left, right) {
 }
 
 /**
+ * Longest strictly increasing run over the matched authored slot indexes.
+ *
+ * Slots outside the run have to move; slots inside it already stand in their
+ * authored relative order and count as correct even when their absolute
+ * position is off. Positional comparison alone would paint a rotation of the
+ * whole program red although moving a single line fixes it.
+ * @param {Array<number|null>} matched Authored slot index per displayed slot.
+ * @returns {Set<number>} Displayed slot indexes inside the longest run.
+ */
+function increasingSlotRun(matched) {
+  const runs = [];
+  const previous = [];
+  let best = -1;
+
+  matched.forEach((value, index) => {
+    runs.push(1);
+    previous.push(-1);
+
+    if (value === null) {
+      return;
+    }
+
+    for (let candidate = 0; candidate < index; candidate += 1) {
+      if (matched[candidate] === null || matched[candidate] >= value) {
+        continue;
+      }
+      if (runs[candidate] + 1 > runs[index]) {
+        runs[index] = runs[candidate] + 1;
+        previous[index] = candidate;
+      }
+    }
+
+    if (best === -1 || runs[index] > runs[best]) {
+      best = index;
+    }
+  });
+
+  const run = new Set();
+  for (let index = best; index !== -1; index = previous[index]) {
+    run.add(index);
+  }
+
+  return run;
+}
+
+/**
  * Owns configuration, state, scoring and DOM rendering/interaction for the
  * drag-and-drop Parsons grading method. Learners reorder shuffled code lines
  * (indentation preserved) into the authored correct order. `question` is the
@@ -453,17 +499,14 @@ export default class ParsonsMode {
     }
 
     showExplanation(this.question, this.parsonsFieldset, this.settings.explanation);
-    const slotCorrectness = this.getSlotCorrectness();
+    const inLongestRun = increasingSlotRun(this.getDisplayedSlotMatches());
 
-    this.currentParsonsOrder.forEach((lineId) => {
+    const mark = (lineId, isCorrect) => {
       const element = this.parsonsItemElements?.get(lineId);
       if (!element) {
         return;
       }
 
-      // A whole block counts as one place: its members stay correct as long as
-      // the block holds the authored lines, in whatever internal order.
-      const isCorrect = slotCorrectness[this.slotIndexByLineId.get(lineId)] === true;
       element.classList.remove('codequestion-parsons-item--correct', 'codequestion-parsons-item--incorrect');
       element.classList.add(
         isCorrect ? 'codequestion-parsons-item--correct' : 'codequestion-parsons-item--incorrect',
@@ -476,6 +519,45 @@ export default class ParsonsMode {
           isCorrect ? 'choiceCorrect' : 'choiceIncorrect',
         );
       }
+    };
+
+    // A slot and its lines are correct when the slot holds authored lines and
+    // belongs to the longest run of slots already in their authored relative
+    // order. Everything else has to move.
+    let cursor = 0;
+    this.slots.forEach((slot, index) => {
+      const isCorrect = inLongestRun.has(index);
+      this.currentParsonsOrder
+        .slice(cursor, cursor + slot.ids.length)
+        .forEach((lineId) => mark(lineId, isCorrect));
+      cursor += slot.ids.length;
+    });
+  }
+
+  /**
+   * Matches every displayed slot to the authored slot whose lines it holds;
+   * mixed slots match nothing. Each authored slot is matched at most once, and
+   * among equally coded authored slots the earliest unused one wins, so
+   * identical lines stay interchangeable.
+   * @returns {Array<number|null>} Authored slot index per displayed slot.
+   */
+  getDisplayedSlotMatches() {
+    const available = this.slots.map((_slot, index) => index);
+    let cursor = 0;
+
+    return this.slots.map((slot) => {
+      const codes = this.currentParsonsOrder
+        .slice(cursor, cursor + slot.ids.length)
+        .map((lineId) => this.codeById.get(lineId));
+      cursor += slot.ids.length;
+
+      const authored = available.find((index) => sameCodeMultiset(codes, this.slots[index].codes));
+      if (authored === undefined) {
+        return null;
+      }
+
+      available.splice(available.indexOf(authored), 1);
+      return authored;
     });
   }
 
