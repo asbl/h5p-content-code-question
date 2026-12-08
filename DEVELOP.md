@@ -25,6 +25,9 @@ the base class understands:
 | `bySolution`     | `TablesTester`                            | `targetCode` (reference code; its output is captured as a table and diffed against the learner's) |
 | `multipleChoice` | Handled directly in `h5p-codequestion.js`, never creates a code tester | `multipleChoice: { allowMultiple, shuffleAnswers, choices: [{ text, correct }] }` |
 | `sortItems`      | Handled directly in `h5p-codequestion.js`, never creates a code tester | `sortItems: { items: [{ text }] }` — correct order is the authoring order; learners see it shuffled |
+| `parsons`        | Handled directly in `h5p-codequestion.js`, never creates a code tester | `parsons: { lines: [{ code, orderGroup? }] }` — correct order is the authoring order; learners see it shuffled |
+| `matching`       | Handled directly in `h5p-codequestion.js`, never creates a code tester | `matching: { pairs: [{ left, right }], distractors? }` |
+| `shortAnswer`    | Handled directly in `h5p-codequestion.js`, never creates a code tester | `shortAnswer: { answers: [...], tolerance?, ignoreCase?, unit?, placeholder? }` |
 
 Any other value (including the `please_choose` placeholder, or a value with
 no matching field) makes `CodeQuestion` disable grading for that attempt
@@ -42,6 +45,28 @@ needs different content (e.g. H5P.SQLQuestion and H5P.JavaQuestion have
 their own, differently-shaped `solution`/`bySolution` wiring because their
 runtimes prepare the reference output differently — check the subclass's
 own `*-question.js` before assuming the shared field is enough).
+
+## Parsons problems
+
+`parsons-mode.js` grades an arrangement slot by slot. A slot is either one
+line or a run of adjacent lines that share `orderGroup`; inside a slot the
+order is free, the slot itself keeps its position. Lines are compared by
+their code text, not by their id, so two textually identical lines can never
+make an otherwise correct program unsolvable. Without `orderGroup` every line
+is its own slot, which is the exact-order behaviour older content relies on.
+
+`orderGroup` is authoring data the player derives slots from. It is normally
+written by the editor's task assistant (`H5PEditor.CodeWidget`), which detects
+runs of pure, mutually independent assignments on the same indentation and
+offers to label them. `applyParsonsOrderGroups()` overwrites all labels, so
+labels left over from earlier runs cannot survive a second detection. Because
+one authoring order can now be one of several correct orders, the xAPI
+`correctResponsesPattern` still reports the authored order; `success` comes
+from the score, which accepts equivalent arrangements.
+
+Add the field to any subclass that exposes `parsons`, mirror it in the
+`language/*.json` files, and bump the pinned `H5P.CodeQuestion` version so
+subclasses cannot run with a base class that ignores `orderGroup`.
 
 ## Didactic hints
 

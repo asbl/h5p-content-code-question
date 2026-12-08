@@ -2,6 +2,20 @@ import { getCodeQuestionL10nValue, tCodeQuestion } from '../services/codequestio
 import { clearExplanation, normalizeExplanation, showExplanation } from './explanation';
 
 /**
+ * Compares two lists of code lines as multisets, i.e. ignoring their order.
+ * @param {string[]} left Code lines.
+ * @param {string[]} right Code lines.
+ * @returns {boolean} True when both contain the same lines the same number of times.
+ */
+function sameCodeMultiset(left, right) {
+  if (left.length !== right.length) {
+    return false;
+  }
+
+  return [...left].sort().join('\u0000') === [...right].sort().join('\u0000');
+}
+
+/**
  * Owns configuration, state, scoring and DOM rendering/interaction for the
  * drag-and-drop Parsons grading method. Learners reorder shuffled code lines
  * (indentation preserved) into the authored correct order. `question` is the
@@ -12,6 +26,12 @@ export default class ParsonsMode {
   constructor(question, rawSettings = {}, previousOrder) {
     this.question = question;
     this.settings = this.normalizeSettings(rawSettings);
+    this.slots = this.buildSlots(this.settings.lines);
+    this.codeById = new Map(this.settings.lines.map((line) => [line.id, line.code]));
+    this.slotIndexByLineId = new Map();
+    this.slots.forEach((slot, index) => {
+      slot.ids.forEach((lineId) => this.slotIndexByLineId.set(lineId, index));
+    });
     this.currentParsonsOrder = this.normalizeOrder(previousOrder, this.settings.lines);
     this.validateConfig();
 
@@ -32,6 +52,11 @@ export default class ParsonsMode {
         code: typeof line?.code === 'string'
           ? this.question.getDecodedCode(line.code).replace(/\r\n/g, '\n')
           : '',
+        // Lines that share a block label may appear in any order. The editor's
+        // task assistant sets the label; authors normally never touch it.
+        group: typeof line?.orderGroup === 'string' && line.orderGroup.trim() !== ''
+          ? line.orderGroup.trim()
+          : null,
       }))
       .filter((line) => line.code.trim() !== '');
 
@@ -39,12 +64,53 @@ export default class ParsonsMode {
   }
 
   /**
-   * Fisher-Yates shuffle used for the initial display order and on retry.
+   * Splits the authored lines into slots: either a single line or a run of
+   * lines sharing a block label. A slot keeps its position, its members may be
+   * arranged freely. Without labels every line is its own slot, which is the
+   * exact-order behaviour of tasks authored before blocks existed.
+   * @param {Array<object>} lines Normalized lines in authored order.
+   * @returns {Array<object>} Slots with their ids and code lines.
+   */
+  buildSlots(lines) {
+    const slots = [];
+
+    lines.forEach((line) => {
+      const previous = slots[slots.length - 1];
+      if (line.group !== null && previous && previous.group === line.group) {
+        previous.ids.push(line.id);
+        previous.codes.push(line.code);
+        return;
+      }
+
+      slots.push({ group: line.group, ids: [line.id], codes: [line.code] });
+    });
+
+    return slots;
+  }
+
+  /**
+   * Shuffles slots for the initial display order and on retry. Slots keep their
+   * members together, the members themselves are shuffled too, so a block is
+   * not revealed by keeping its authored internal order.
    * @param {string[]} lineIds Line ids to shuffle.
    * @returns {string[]} A new, shuffled array of line ids.
    */
   buildDisplayOrder(lineIds) {
-    const order = [...lineIds];
+    const displayableIds = new Set(lineIds);
+    const blocks = this.slots
+      .map((slot) => slot.ids.filter((lineId) => displayableIds.has(lineId)))
+      .filter((block) => block.length > 0);
+
+    return this.shuffleList(blocks).flatMap((block) => this.shuffleList(block));
+  }
+
+  /**
+   * Fisher-Yates shuffle of a copy of the given list.
+   * @param {string[]} values Values to shuffle.
+   * @returns {string[]} A new, shuffled array.
+   */
+  shuffleList(values) {
+    const order = [...values];
 
     for (let i = order.length - 1; i > 0; i -= 1) {
       const j = Math.floor(Math.random() * (i + 1));
@@ -75,7 +141,8 @@ export default class ParsonsMode {
   }
 
   /**
-   * Warns authors/developers when a Parsons setup can never be solved.
+   * Warns authors/developers about setups that cannot be solved or that
+   * silently degrade, e.g. a block label split over non-adjacent lines.
    * Defensive authoring aid only, never shown to learners.
    * @returns {void}
    */
@@ -90,18 +157,64 @@ export default class ParsonsMode {
         + 'an orderable program.',
       );
     }
+
+    const positions = new Map();
+    this.settings.lines.forEach((line, index) => {
+      if (line.group === null) {
+        return;
+      }
+
+      positions.set(line.group, [...(positions.get(line.group) || []), index]);
+    });
+
+    positions.forEach((indexes, group) => {
+      const isContiguous = indexes.every((value, position) => position === 0
+        || value === indexes[position - 1] + 1);
+
+      if (!isContiguous) {
+        console.warn(
+          `H5P.CodeQuestion: Parsons block "${group}" is split over `
+          + 'non-adjacent lines. Only one run per label is treated as an '
+          + 'interchangeable block.',
+        );
+      }
+    });
   }
 
   getCorrectLineIds() {
     return this.settings.lines.map((line) => line.id);
   }
 
+  /**
+   * Grades the arrangement slot by slot. Within a slot the order of its lines
+   * is free and lines are compared by their code, so two identical lines can
+   * never make an otherwise correct program unsolvable.
+   * @returns {boolean} True when every slot holds its authored lines.
+   */
   hasCorrectOrder() {
-    const correctOrder = this.getCorrectLineIds();
+    if (this.settings.lines.length === 0
+      || this.currentParsonsOrder.length !== this.settings.lines.length) {
+      return false;
+    }
 
-    return correctOrder.length > 0
-      && this.currentParsonsOrder.length === correctOrder.length
-      && this.currentParsonsOrder.every((lineId, index) => lineId === correctOrder[index]);
+    return this.getSlotCorrectness().every(Boolean);
+  }
+
+  /**
+   * Marks for every slot whether it currently holds its authored lines.
+   * @returns {boolean[]} Correctness per slot, in authored slot order.
+   */
+  getSlotCorrectness() {
+    let cursor = 0;
+
+    return this.slots.map((slot) => {
+      const codes = this.currentParsonsOrder
+        .slice(cursor, cursor + slot.ids.length)
+        .map((lineId) => this.codeById.get(lineId));
+      cursor += slot.ids.length;
+
+      return sameCodeMultiset(codes, slot.codes);
+    });
   }
 
   render() {
@@ -326,15 +439,17 @@ export default class ParsonsMode {
     }
 
     showExplanation(this.question, this.parsonsFieldset, this.settings.explanation);
-    const correctOrder = this.getCorrectLineIds();
+    const slotCorrectness = this.getSlotCorrectness();
 
-    this.currentParsonsOrder.forEach((lineId, index) => {
+    this.currentParsonsOrder.forEach((lineId) => {
       const element = this.parsonsItemElements?.get(lineId);
       if (!element) {
         return;
       }
 
-      const isCorrect = correctOrder[index] === lineId;
+      // A whole block counts as one place: its members stay correct as long as
+      // the block holds the authored lines, in whatever internal order.
+      const isCorrect = slotCorrectness[this.slotIndexByLineId.get(lineId)] === true;
       element.classList.remove('codequestion-parsons-item--correct', 'codequestion-parsons-item--incorrect');
       element.classList.add(
         isCorrect ? 'codequestion-parsons-item--correct' : 'codequestion-parsons-item--incorrect',

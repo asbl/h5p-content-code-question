@@ -2429,6 +2429,216 @@ describe('Parsons grading', () => {
     expect(question.success()).toBe(true);
   });
 
+  it('accepts identical code lines in either order', () => {
+    const question = createParsonsQuestion({
+      gradingSettings: {
+        gradingMethod: 'parsons',
+        parsons: { lines: [{ code: '    pass' }, { code: '    pass' }] },
+      },
+    });
+
+    question.parsonsMode.currentParsonsOrder = ['line_1', 'line_0'];
+
+    expect(question.parsonsMode.hasCorrectOrder()).toBe(true);
+    expect(question.getScore()).toBe(1);
+  });
+
+  it('accepts any order inside an interchangeable block but keeps its position', () => {
+    const question = createParsonsQuestion({
+      gradingSettings: {
+        gradingMethod: 'parsons',
+        parsons: {
+          lines: [
+            { code: 'a = 1', orderGroup: 'block_1' },
+            { code: 'b = 2', orderGroup: 'block_1' },
+            { code: 'print(a, b)' },
+          ],
+        },
+      },
+    });
+
+    question.parsonsMode.currentParsonsOrder = ['line_1', 'line_0', 'line_2'];
+    expect(question.parsonsMode.hasCorrectOrder()).toBe(true);
+    expect(question.getScore()).toBe(1);
+
+    question.parsonsMode.currentParsonsOrder = ['line_2', 'line_0', 'line_1'];
+    expect(question.parsonsMode.hasCorrectOrder()).toBe(false);
+    expect(question.getScore()).toBe(0);
+  });
+
+  it('shuffles blocks as units and escapes a solved block internally', () => {
+    const question = createParsonsQuestion({
+      gradingSettings: {
+        gradingMethod: 'parsons',
+        parsons: {
+          lines: [
+            { code: 'a = 1', orderGroup: 'block_1' },
+            { code: 'b = 2', orderGroup: 'block_1' },
+            { code: 'print(a, b)' },
+            { code: 'del a' },
+          ],
+        },
+      },
+    });
+
+    const seenBlockOrders = new Set();
+    for (let run = 0; run < 20; run += 1) {
+      question.parsonsMode.reset();
+      const order = question.parsonsMode.currentParsonsOrder;
+      const blockPositions = order
+        .map((lineId, index) => (['line_0', 'line_1'].includes(lineId) ? index : -1))
+        .filter((index) => index >= 0);
+
+      expect(blockPositions).toHaveLength(2);
+      expect(Math.abs(blockPositions[1] - blockPositions[0])).toBe(1);
+      seenBlockOrders.add(order.filter((lineId) => ['line_0', 'line_1'].includes(lineId)).join());
+    }
+
+    expect(seenBlockOrders.size).toBe(2);
+  });
+
+  it('marks every member of a correct block as correct', () => {
+    const question = createParsonsQuestion({
+      gradingSettings: {
+        gradingMethod: 'parsons',
+        parsons: {
+          lines: [
+            { code: 'a = 1', orderGroup: 'block_1' },
+            { code: 'b = 2', orderGroup: 'block_1' },
+            { code: 'print(a, b)' },
+          ],
+        },
+      },
+    });
+    question.setContent = vi.fn();
+    question.addButton = vi.fn();
+    question.registerDomElements();
+
+    question.parsonsMode.currentParsonsOrder = ['line_1', 'line_0', 'line_2'];
+    question.parsonsMode.applyFeedback();
+
+    const byId = (id) => question.parsonsMode.parsonsItemElements.get(id);
+    expect(byId('line_0').classList.contains('codequestion-parsons-item--correct')).toBe(true);
+    expect(byId('line_1').classList.contains('codequestion-parsons-item--correct')).toBe(true);
+    expect(byId('line_2').classList.contains('codequestion-parsons-item--correct')).toBe(true);
+  });
+
+  it('warns when a block label is split over non-adjacent lines', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      createParsonsQuestion({
+        gradingSettings: {
+          gradingMethod: 'parsons',
+          parsons: {
+            lines: [
+              { code: 'a = 1', orderGroup: 'block_1' },
+              { code: 'b = 2' },
+              { code: 'c = 3', orderGroup: 'block_1' },
+            ],
+          },
+        },
+      });
+
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('"block_1" is split'));
+    }
+    finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('accepts a block whose members are textually identical', () => {
+    const question = createParsonsQuestion({
+      gradingSettings: {
+        gradingMethod: 'parsons',
+        parsons: {
+          lines: [
+            { code: '    pass', orderGroup: 'block_1' },
+            { code: '    pass', orderGroup: 'block_1' },
+            { code: 'print(1)' },
+          ],
+        },
+      },
+    });
+
+    question.parsonsMode.currentParsonsOrder = ['line_1', 'line_0', 'line_2'];
+
+    expect(question.parsonsMode.hasCorrectOrder()).toBe(true);
+    expect(question.getScore()).toBe(1);
+  });
+
+  it('accepts a persisted order that is valid inside a block', () => {
+    const question = createParsonsQuestion({
+      gradingSettings: {
+        gradingMethod: 'parsons',
+        parsons: {
+          lines: [
+            { code: 'a = 1', orderGroup: 'block_1' },
+            { code: 'b = 2', orderGroup: 'block_1' },
+            { code: 'print(a, b)' },
+          ],
+        },
+      },
+    }, {
+      previousState: { parsonsOrder: ['line_1', 'line_0', 'line_2'] },
+    });
+
+    expect(question.parsonsMode.currentParsonsOrder).toEqual(['line_1', 'line_0', 'line_2']);
+    expect(question.getAnswerGiven()).toBe(true);
+    expect(question.parsonsMode.hasCorrectOrder()).toBe(true);
+    expect(question.getScore()).toBe(1);
+  });
+
+  it('grades a split label as two independent single-line slots', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const question = createParsonsQuestion({
+        gradingSettings: {
+          gradingMethod: 'parsons',
+          parsons: {
+            lines: [
+              { code: 'a = 1', orderGroup: 'block_1' },
+              { code: 'print(a)' },
+              { code: 'c = 3', orderGroup: 'block_1' },
+            ],
+          },
+        },
+      });
+
+      expect(question.parsonsMode.slots.map((slot) => slot.ids)).toEqual([
+        ['line_0'], ['line_1'], ['line_2'],
+      ]);
+      question.parsonsMode.currentParsonsOrder = ['line_2', 'line_1', 'line_0'];
+      expect(question.parsonsMode.hasCorrectOrder()).toBe(false);
+    }
+    finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('reports block members in xAPI without leaking the block label', () => {
+    const question = createParsonsQuestion({
+      gradingSettings: {
+        gradingMethod: 'parsons',
+        parsons: {
+          lines: [
+            { code: 'a = 1', orderGroup: 'block_1' },
+            { code: 'b = 2', orderGroup: 'block_1' },
+          ],
+        },
+      },
+    });
+
+    const definition = question.getxAPIDefinition();
+
+    expect(definition.correctResponsesPattern).toEqual(['line_0[,]line_1']);
+    expect(definition.choices.map((choice) => choice.id)).toEqual(['line_0', 'line_1']);
+    // The block label is authoring data and must not end up in the xAPI definition.
+    definition.choices.forEach((choice) => {
+      expect(Object.keys(choice).sort()).toEqual(['description', 'id']);
+    });
+    expect(Object.values(definition.choices[0].description)).toEqual(['a = 1', 'a = 1']);
+  });
+
   it('renders code lines with preserved indentation and supports move buttons', () => {
     const question = createParsonsQuestion();
     question.parsonsMode.currentParsonsOrder = ['line_0', 'line_1', 'line_2', 'line_3'];
