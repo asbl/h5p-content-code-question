@@ -103,6 +103,13 @@ Every runnable subclass must expose this group in its own `semantics.json`
 Without it, authors can never configure hints even though the base-class
 code works. The same applies to `workedExampleSettings`.
 
+A worked example only ever reveals for methods graded by a code tester.
+Answer-form methods (multipleChoice, sortItems, parsons, matching,
+shortAnswer) do not count failed checks — spamming the check button must not
+unlock a brute-forced solution — so a worked example authored for one of them
+never appears. The editor's task assistant warns about such an inert
+configuration instead of silently accepting it.
+
 ## Adding a grading method / option to a subclass
 
 1. Add the `gradingMethod` select option (`value`/`label`) in the subclass's

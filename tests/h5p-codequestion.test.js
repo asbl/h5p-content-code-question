@@ -2429,6 +2429,47 @@ describe('Parsons grading', () => {
     expect(question.success()).toBe(true);
   });
 
+  it('never hands out the solved order, on start and on retry', () => {
+    const twoLines = {
+      gradingSettings: {
+        gradingMethod: 'parsons',
+        parsons: { lines: [{ code: 'a = 1' }, { code: 'b = 2' }] },
+      },
+    };
+
+    for (let run = 0; run < 40; run += 1) {
+      const question = createParsonsQuestion(twoLines);
+      expect(question.parsonsMode.hasCorrectOrder()).toBe(false);
+      question.parsonsMode.reset();
+      expect(question.parsonsMode.hasCorrectOrder()).toBe(false);
+    }
+  });
+
+  it('still shuffles varied arrangements beyond the solved one', () => {
+    const fourLines = {
+      gradingSettings: {
+        gradingMethod: 'parsons',
+        parsons: {
+          lines: [
+            { code: 'a = 1' },
+            { code: 'b = 2' },
+            { code: 'c = 3' },
+            { code: 'print(a, b, c)' },
+          ],
+        },
+      },
+    };
+    const seen = new Set();
+
+    for (let run = 0; run < 40; run += 1) {
+      const question = createParsonsQuestion(fourLines);
+      expect(question.parsonsMode.hasCorrectOrder()).toBe(false);
+      seen.add(question.parsonsMode.currentParsonsOrder.join());
+    }
+
+    expect(seen.size).toBeGreaterThan(1);
+  });
+
   it('accepts identical code lines in either order', () => {
     const question = createParsonsQuestion({
       gradingSettings: {

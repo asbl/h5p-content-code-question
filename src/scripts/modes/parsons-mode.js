@@ -91,17 +91,31 @@ export default class ParsonsMode {
   /**
    * Shuffles slots for the initial display order and on retry. Slots keep their
    * members together, the members themselves are shuffled too, so a block is
-   * not revealed by keeping its authored internal order.
+   * not revealed by keeping its authored internal order. A shuffle that equals
+   * the authored order is discarded, so the task never starts solved.
    * @param {string[]} lineIds Line ids to shuffle.
    * @returns {string[]} A new, shuffled array of line ids.
    */
   buildDisplayOrder(lineIds) {
+    if (lineIds.length < 2) {
+      return [...lineIds];
+    }
+
     const displayableIds = new Set(lineIds);
     const blocks = this.slots
       .map((slot) => slot.ids.filter((lineId) => displayableIds.has(lineId)))
       .filter((block) => block.length > 0);
+    const solved = this.getCorrectLineIds().join('\u0000');
 
-    return this.shuffleList(blocks).flatMap((block) => this.shuffleList(block));
+    let order = this.shuffleList(blocks).flatMap((block) => this.shuffleList(block));
+    // Handing out the solved arrangement would trivialize the task, which is
+    // likely for few lines (every second shuffle of two lines). Distinct line
+    // ids always allow a different arrangement, so the loop terminates.
+    for (let attempt = 0; attempt < 20 && order.join('\u0000') === solved; attempt += 1) {
+      order = this.shuffleList(blocks).flatMap((block) => this.shuffleList(block));
+    }
+
+    return order;
   }
 
   /**
