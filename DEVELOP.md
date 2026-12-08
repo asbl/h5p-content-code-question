@@ -69,6 +69,33 @@ their authored relative order; the slots outside it have to move. Scoring
 itself stays all-or-nothing: an almost-correct attempt still scores 0, it
 just no longer looks completely wrong.
 
+### Enrichment variants
+
+Two optional settings extend a task without touching the base grading:
+
+- `fixed: true` on a line pins it as a scaffold. It starts at its authored
+  position, is not draggable, has no buttons, and nothing may cross it:
+  the program is partitioned into segments between fixed lines, movable
+  lines shuffle within their segment only, and zone moves land at the end of
+  the segment the line belongs to. Without that invariant a line could get
+  stuck on the wrong side of a fixed line, making the task unsolvable.
+  `validateConfig()` warns when a fixed line carries a block label (the
+  label is ignored) or when nothing movable is left.
+- `distractors` is a separate list of lines that do not belong to the
+  program. When configured, the program starts empty (fixed lines aside) and
+  every movable line plus the distractors starts shuffled in a depot below
+  the program. Learners move lines into the program via buttons or drag;
+  `hasCorrectOrder()` additionally requires the program to hold exactly the
+  solution lines, so a distractor inside the program or a solution line left
+  in the depot fails the check. Depot feedback marks distractors green and
+  solution lines red. `parsonsDepot` is persisted next to `parsonsOrder`,
+  and the xAPI `choices` include the distractor ids while
+  `correctResponsesPattern` stays the solution order.
+
+Both variants compose: fixed lines give the depot variant its scaffold and
+keep the insertion order sane. Content without distractors keeps the classic
+reorder interaction and the old persisted state format.
+
 Add the field to any subclass that exposes `parsons`, mirror it in the
 `language/*.json` files, and bump the pinned `H5P.CodeQuestion` version so
 subclasses cannot run with a base class that ignores `orderGroup`.

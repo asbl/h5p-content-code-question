@@ -292,13 +292,15 @@ export default class XAPIReporter {
     }
 
     if (question.isParsonsQuestion()) {
-      def.choices = question.parsonsMode.settings.lines.map((line) => ({
-        id: line.id,
-        description: {
-          [question.getCodingLanguage()]: line.code,
-          'en-US': line.code,
-        },
-      }));
+      def.choices = question.parsonsMode.settings.lines
+        .concat(question.parsonsMode.settings.distractors)
+        .map((line) => ({
+          id: line.id,
+          description: {
+            [question.getCodingLanguage()]: line.code,
+            'en-US': line.code,
+          },
+        }));
     }
 
     if (question.isMatchingQuestion?.()) {

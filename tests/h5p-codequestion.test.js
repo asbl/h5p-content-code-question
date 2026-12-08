@@ -2815,6 +2815,275 @@ describe('Parsons grading', () => {
     expect(question.getAnswerGiven()).toBe(true);
   });
 
+  const createScaffoldQuestion = (extras = {}) => createParsonsQuestion({
+    gradingSettings: {
+      gradingMethod: 'parsons',
+      parsons: {
+        lines: [
+          { code: 'total = 0' },
+          { code: 'for n in numbers:', fixed: true },
+          { code: '    total += n' },
+          { code: 'print(total)' },
+        ],
+      },
+    },
+  }, extras);
+
+  const createDistractorQuestion = (extras = {}) => createParsonsQuestion({
+    gradingSettings: {
+      gradingMethod: 'parsons',
+      parsons: {
+        lines: [
+          { code: 'total = 0' },
+          { code: 'for n in numbers:', fixed: true },
+          { code: '    total += n' },
+        ],
+        distractors: [
+          { code: 'total = numbers' },
+          { code: 'print(total)' },
+        ],
+      },
+    },
+  }, extras);
+
+  it('pins fixed lines in place and shuffles only around them', () => {
+    for (let run = 0; run < 40; run += 1) {
+      const question = createScaffoldQuestion();
+      const order = question.parsonsMode.currentParsonsOrder;
+
+      expect(order).toHaveLength(4);
+      expect(new Set(order).size).toBe(4);
+      // The fixed loop header never moves off its authored position.
+      expect(order.indexOf('line_1')).toBe(1);
+      // The movable lines around it are shuffled, the task never starts solved.
+      expect(order.join()).not.toBe('line_0,line_1,line_2,line_3');
+    }
+  });
+
+  it('blocks moving fixed lines and crossing them with the move buttons', () => {
+    const question = createScaffoldQuestion();
+    const mode = question.parsonsMode;
+    mode.currentParsonsOrder = ['line_0', 'line_1', 'line_2', 'line_3'];
+
+    mode.moveItem('line_1', -1);
+    expect(mode.currentParsonsOrder).toEqual(['line_0', 'line_1', 'line_2', 'line_3']);
+
+    mode.moveItem('line_2', -1);
+    expect(mode.currentParsonsOrder).toEqual(['line_0', 'line_1', 'line_2', 'line_3']);
+
+    mode.moveItem('line_3', -1);
+    expect(mode.currentParsonsOrder).toEqual(['line_0', 'line_1', 'line_3', 'line_2']);
+  });
+
+  it('lets drag reorder within a segment but never across a fixed line', () => {
+    const question = createScaffoldQuestion();
+    const mode = question.parsonsMode;
+    mode.currentParsonsOrder = ['line_0', 'line_1', 'line_2', 'line_3'];
+    const event = () => ({ preventDefault: () => {}, dataTransfer: null });
+
+    mode.draggedParsonsItemId = 'line_3';
+    mode.handleDragOver(event(), 'line_0');
+    expect(mode.currentParsonsOrder).toEqual(['line_0', 'line_1', 'line_2', 'line_3']);
+
+    mode.draggedParsonsItemId = 'line_1';
+    mode.handleDragOver(event(), 'line_0');
+    expect(mode.currentParsonsOrder).toEqual(['line_0', 'line_1', 'line_2', 'line_3']);
+
+    mode.draggedParsonsItemId = 'line_3';
+    mode.handleDragOver(event(), 'line_2');
+    expect(mode.currentParsonsOrder).toEqual(['line_0', 'line_1', 'line_3', 'line_2']);
+  });
+
+  it('renders fixed lines without controls and not draggable', () => {
+    const question = createScaffoldQuestion();
+    question.setContent = vi.fn();
+    question.addButton = vi.fn();
+
+    question.registerDomElements();
+
+    const fixedItem = question.parsonsMode.parsonsItemElements.get('line_1');
+    expect(fixedItem.classList.contains('codequestion-parsons-item--fixed')).toBe(true);
+    expect(fixedItem.draggable).toBe(false);
+    expect(fixedItem.querySelector('.codequestion-parsons-item__move')).toBeNull();
+    expect(fixedItem.querySelector('.codequestion-parsons-item__state').textContent).not.toBe('');
+  });
+
+  it('warns about fixed lines in blocks and about tasks without movable lines', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      createParsonsQuestion({
+        gradingSettings: {
+          gradingMethod: 'parsons',
+          parsons: {
+            lines: [
+              { code: 'a = 1', fixed: true, orderGroup: 'block_1' },
+              { code: 'b = 2', orderGroup: 'block_1' },
+            ],
+          },
+        },
+      });
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('fixed and part of a block'));
+
+      createParsonsQuestion({
+        gradingSettings: {
+          gradingMethod: 'parsons',
+          parsons: {
+            lines: [
+              { code: 'a = 1', fixed: true },
+              { code: 'b = 2', fixed: true },
+            ],
+          },
+        },
+      });
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('All Parsons lines are fixed'));
+    }
+    finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('starts distractor tasks with the scaffold in the program and the rest in the depot', () => {
+    const question = createDistractorQuestion();
+    const mode = question.parsonsMode;
+
+    expect(mode.currentParsonsOrder).toEqual(['line_1']);
+    expect([...mode.currentDepotOrder].sort())
+      .toEqual(['distractor_0', 'distractor_1', 'line_0', 'line_2']);
+    expect(question.getAnswerGiven()).toBe(false);
+  });
+
+  it('inserts depot lines at their segment end and grades the completed program', () => {
+    const question = createDistractorQuestion();
+    const mode = question.parsonsMode;
+
+    mode.moveToProgram('line_2');
+    expect(mode.currentParsonsOrder).toEqual(['line_1', 'line_2']);
+
+    mode.moveToProgram('line_0');
+    expect(mode.currentParsonsOrder).toEqual(['line_0', 'line_1', 'line_2']);
+    expect(mode.hasCorrectOrder()).toBe(true);
+    expect(question.getScore()).toBe(1);
+    expect(question.getAnswerGiven()).toBe(true);
+
+    // A distractor placed in the program breaks the solution.
+    mode.moveToProgram('distractor_0');
+    expect(mode.currentParsonsOrder).toEqual(['line_0', 'line_1', 'line_2', 'distractor_0']);
+    expect(mode.hasCorrectOrder()).toBe(false);
+    expect(question.getScore()).toBe(0);
+
+    mode.moveToDepot('distractor_0');
+    expect(mode.hasCorrectOrder()).toBe(true);
+
+    // Fixed scaffold lines never leave the program.
+    mode.moveToDepot('line_1');
+    expect(mode.currentParsonsOrder).toContain('line_1');
+  });
+
+  it('marks depot distractors green and solution lines left behind red', () => {
+    const question = createDistractorQuestion();
+    question.setContent = vi.fn();
+    question.addButton = vi.fn();
+
+    question.registerDomElements();
+    const mode = question.parsonsMode;
+
+    mode.moveToProgram('line_2');
+    mode.moveToProgram('line_0');
+    mode.applyFeedback();
+
+    const byId = (id) => mode.parsonsItemElements.get(id);
+    ['line_0', 'line_1', 'line_2'].forEach((id) => {
+      expect(byId(id).classList.contains('codequestion-parsons-item--correct')).toBe(true);
+    });
+    // Distractors correctly left in the depot count as correct.
+    ['distractor_0', 'distractor_1'].forEach((id) => {
+      expect(byId(id).classList.contains('codequestion-parsons-item--correct')).toBe(true);
+    });
+
+    mode.moveToDepot('line_0');
+    mode.applyFeedback();
+    expect(byId('line_0').classList.contains('codequestion-parsons-item--incorrect')).toBe(true);
+  });
+
+  it('reports distractors as xAPI choices but keeps only the solution as correct', () => {
+    const question = createDistractorQuestion();
+
+    const definition = question.getxAPIDefinition();
+
+    expect(definition.choices.map((choice) => choice.id)).toEqual([
+      'line_0', 'line_1', 'line_2', 'distractor_0', 'distractor_1',
+    ]);
+    expect(definition.correctResponsesPattern).toEqual(['line_0[,]line_1[,]line_2']);
+  });
+
+  it('persists program and depot for distractor tasks and restores them', () => {
+    const question = createDistractorQuestion();
+    const mode = question.parsonsMode;
+
+    mode.moveToProgram('line_2');
+    const state = question.getState();
+    expect(state.parsonsOrder).toEqual(['line_1', 'line_2']);
+    expect([...state.parsonsDepot].sort()).toEqual(['distractor_0', 'distractor_1', 'line_0']);
+
+    const reloaded = createDistractorQuestion({
+      previousState: {
+        parsonsOrder: ['line_1', 'line_2'],
+        parsonsDepot: ['line_0', 'distractor_0', 'distractor_1'],
+      },
+    });
+    expect(reloaded.parsonsMode.currentParsonsOrder).toEqual(['line_1', 'line_2']);
+    expect(reloaded.parsonsMode.currentDepotOrder)
+      .toEqual(['line_0', 'distractor_0', 'distractor_1']);
+    expect(reloaded.getAnswerGiven()).toBe(true);
+  });
+
+  it('falls back to the scaffold start when the persisted state no longer matches', () => {
+    const question = createDistractorQuestion({
+      previousState: { parsonsOrder: ['line_0', 'line_1', 'line_2'] },
+    });
+
+    expect(question.parsonsMode.currentParsonsOrder).toEqual(['line_1']);
+    // The persisted state no longer matches the content (distractors were
+    // added later), yet a non-empty persisted attempt still counts as given,
+    // consistent with the sort question behaviour.
+    expect(question.getAnswerGiven()).toBe(true);
+  });
+
+  it('renders a depot area and moves lines between zones via buttons', () => {
+    const question = createDistractorQuestion();
+    question.setContent = vi.fn();
+    question.addButton = vi.fn();
+
+    question.registerDomElements();
+    const mode = question.parsonsMode;
+    const depot = question.parentDiv.querySelector('.codequestion-parsons-depot');
+
+    expect(depot).not.toBeNull();
+    expect(depot.querySelectorAll('.codequestion-parsons-item')).toHaveLength(4);
+
+    const item = (id) => mode.parsonsItemElements.get(id);
+    item('line_0').querySelector('.codequestion-parsons-item__move--insert').click();
+    expect(mode.currentParsonsOrder).toEqual(['line_0', 'line_1']);
+
+    item('line_0').querySelector('.codequestion-parsons-item__move--remove').click();
+    expect(mode.currentParsonsOrder).toEqual(['line_1']);
+    expect(mode.currentDepotOrder).toContain('line_0');
+  });
+
+  it('resets distractor tasks back to the scaffold-and-depot start', () => {
+    const question = createDistractorQuestion();
+    const mode = question.parsonsMode;
+
+    mode.moveToProgram('line_0');
+    mode.moveToProgram('line_2');
+    mode.moveToProgram('distractor_0');
+    mode.reset();
+
+    expect(mode.currentParsonsOrder).toEqual(['line_1']);
+    expect([...mode.currentDepotOrder].sort())
+      .toEqual(['distractor_0', 'distractor_1', 'line_0', 'line_2']);
+  });
+
   it('sends Parsons answered before completed during check', async () => {
     const question = createParsonsQuestion();
     const events = [];

@@ -67,22 +67,37 @@ function increasingSlotRun(matched) {
  * (indentation preserved) into the authored correct order. `question` is the
  * owning CodeQuestion instance, used for shared cross-cutting concerns
  * (l10n, markdown rendering).
+ *
+ * Two optional variants extend the base task:
+ * - Fixed lines (`fixed` per line) are a scaffold: they are pre-placed in the
+ *   program, cannot be moved and no other line may cross them, so movable
+ *   lines stay within the segment they belong to.
+ * - Distractors (`distractors` list) are extra lines that do not belong to
+ *   the program. They start in a separate "unused lines" depot (together
+ *   with all movable solution lines), and scoring requires the program to
+ *   hold exactly the solution lines.
  */
 export default class ParsonsMode {
-  constructor(question, rawSettings = {}, previousOrder) {
+  constructor(question, rawSettings = {}, previousOrder, previousDepot) {
     this.question = question;
     this.settings = this.normalizeSettings(rawSettings);
     this.slots = this.buildSlots(this.settings.lines);
-    this.codeById = new Map(this.settings.lines.map((line) => [line.id, line.code]));
+    this.codeById = new Map(
+      [...this.settings.lines, ...this.settings.distractors].map((line) => [line.id, line.code]),
+    );
+    this.distractorIds = new Set(this.settings.distractors.map((line) => line.id));
     this.slotIndexByLineId = new Map();
     this.slots.forEach((slot, index) => {
       slot.ids.forEach((lineId) => this.slotIndexByLineId.set(lineId, index));
     });
-    this.currentParsonsOrder = this.normalizeOrder(previousOrder, this.settings.lines);
+    const placement = this.normalizeOrder(previousOrder, previousDepot);
+    this.currentParsonsOrder = placement.program;
+    this.currentDepotOrder = placement.depot;
     this.validateConfig();
 
     this.parsonsStatusElement = null;
     this.parsonsListElement = null;
+    this.parsonsDepotListElement = null;
     this.parsonsItemElements = null;
     this.parsonsFieldset = null;
     this.draggedParsonsItemId = null;
@@ -103,10 +118,26 @@ export default class ParsonsMode {
         group: typeof line?.orderGroup === 'string' && line.orderGroup.trim() !== ''
           ? line.orderGroup.trim()
           : null,
+        // Scaffold lines are pinned in place; learners cannot move them.
+        fixed: line?.fixed === true,
       }))
       .filter((line) => line.code.trim() !== '');
 
-    return { lines, explanation: normalizeExplanation(settings.explanation) };
+    const rawDistractors = Array.isArray(settings.distractors) ? settings.distractors : [];
+    const distractors = rawDistractors
+      .map((line, index) => ({
+        id: `distractor_${index}`,
+        code: typeof line?.code === 'string'
+          ? this.question.getDecodedCode(line.code).replace(/\r\n/g, '\n')
+          : '',
+      }))
+      .filter((line) => line.code.trim() !== '');
+
+    return {
+      lines,
+      distractors,
+      explanation: normalizeExplanation(settings.explanation),
+    };
   }
 
   /**
@@ -115,7 +146,7 @@ export default class ParsonsMode {
    * arranged freely. Without labels every line is its own slot, which is the
    * exact-order behaviour of tasks authored before blocks existed.
    * @param {Array<object>} lines Normalized lines in authored order.
-   * @returns {Array<object>} Slots with their ids and code lines.
+   * @returns {Array<object>} Slots with their ids, code lines and fixed flag.
    */
   buildSlots(lines) {
     const slots = [];
@@ -128,17 +159,25 @@ export default class ParsonsMode {
         return;
       }
 
-      slots.push({ group: line.group, ids: [line.id], codes: [line.code] });
+      slots.push({
+        group: line.group,
+        ids: [line.id],
+        codes: [line.code],
+        fixed: line.fixed && line.group === null,
+      });
     });
 
     return slots;
   }
 
   /**
-   * Shuffles slots for the initial display order and on retry. Slots keep their
-   * members together, the members themselves are shuffled too, so a block is
-   * not revealed by keeping its authored internal order. A shuffle that equals
-   * the authored order is discarded, so the task never starts solved.
+   * Shuffles slots for the initial display order and on retry. Slots keep
+   * their members together, the members themselves are shuffled too, so a
+   * block is not revealed by keeping its authored internal order. Fixed
+   * slots stay pinned; movable slots are only shuffled within their segment
+   * (the run of positions between two fixed slots), because lines can never
+   * cross a fixed line. A shuffle that equals the authored order is
+   * discarded, so the task never starts solved.
    * @param {string[]} lineIds Line ids to shuffle.
    * @returns {string[]} A new, shuffled array of line ids.
    */
@@ -148,17 +187,46 @@ export default class ParsonsMode {
     }
 
     const displayableIds = new Set(lineIds);
-    const blocks = this.slots
-      .map((slot) => slot.ids.filter((lineId) => displayableIds.has(lineId)))
-      .filter((block) => block.length > 0);
     const solved = this.getCorrectLineIds().join('\u0000');
 
-    let order = this.shuffleList(blocks).flatMap((block) => this.shuffleList(block));
+    const build = () => {
+      const segments = [];
+      let movable = [];
+
+      this.slots.forEach((slot) => {
+        const block = slot.ids.filter((lineId) => displayableIds.has(lineId));
+        if (block.length === 0) {
+          return;
+        }
+
+        if (slot.fixed) {
+          if (movable.length > 0) {
+            segments.push(movable);
+            movable = [];
+          }
+          segments.push([block]);
+          return;
+        }
+
+        movable.push(block);
+      });
+      if (movable.length > 0) {
+        segments.push(movable);
+      }
+
+      const order = [];
+      segments.forEach((segment) => {
+        order.push(...this.shuffleList(segment).flatMap((block) => this.shuffleList(block)));
+      });
+      return order;
+    };
+
+    let order = build();
     // Handing out the solved arrangement would trivialize the task, which is
     // likely for few lines (every second shuffle of two lines). Distinct line
     // ids always allow a different arrangement, so the loop terminates.
     for (let attempt = 0; attempt < 20 && order.join('\u0000') === solved; attempt += 1) {
-      order = this.shuffleList(blocks).flatMap((block) => this.shuffleList(block));
+      order = build();
     }
 
     return order;
@@ -181,23 +249,57 @@ export default class ParsonsMode {
   }
 
   /**
-   * Restores a persisted order if, and only if, it still matches the current
-   * line set exactly. Otherwise falls back to a fresh shuffle (e.g. lines
+   * Restores a persisted placement if, and only if, program and depot
+   * together still cover the current line set exactly (solution and
+   * distractors). Otherwise falls back to the initial placement (e.g. lines
    * were edited by the author after the learner started).
-   * @param {string[]} previousOrder Persisted line id order.
-   * @param {Array<object>} lines Currently configured Parsons lines.
-   * @returns {string[]} A valid display order of line ids.
+   * @param {string[]} previousOrder Persisted program line ids.
+   * @param {string[]} previousDepot Persisted depot line ids.
+   * @returns {{program: string[], depot: string[]}} A valid placement.
    */
-  normalizeOrder(previousOrder, lines) {
-    const validIds = lines.map((line) => line.id);
-    const cleanedPrevious = (Array.isArray(previousOrder) ? previousOrder : [])
+  normalizeOrder(previousOrder, previousDepot) {
+    const validIds = [...this.settings.lines, ...this.settings.distractors]
+      .map((line) => line.id);
+
+    const clean = (order) => (Array.isArray(order) ? order : [])
       .map((lineId) => String(lineId || ''))
       .filter((lineId) => validIds.includes(lineId));
 
-    const isCompleteAndValid = cleanedPrevious.length === validIds.length
-      && new Set(cleanedPrevious).size === validIds.length;
+    const program = clean(previousOrder);
+    const depot = clean(previousDepot);
+    const combined = [...program, ...depot];
 
-    return isCompleteAndValid ? cleanedPrevious : this.buildDisplayOrder(validIds);
+    const isCompleteAndValid = combined.length === validIds.length
+      && new Set(combined).size === validIds.length;
+
+    return isCompleteAndValid ? { program, depot } : this.initialPlacement();
+  }
+
+  /**
+   * Starting placement: without distractors every line is shuffled into the
+   * program (the classic reorder task). With distractors the fixed scaffold
+   * stays in the program and everything movable (solution and distractors)
+   * starts shuffled in the depot, so the learner builds the program from
+   * scratch and sorts out the distractors.
+   * @returns {{program: string[], depot: string[]}} The initial placement.
+   */
+  initialPlacement() {
+    if (this.settings.distractors.length === 0) {
+      return {
+        program: this.buildDisplayOrder(this.getCorrectLineIds()),
+        depot: [],
+      };
+    }
+
+    const program = this.settings.lines
+      .filter((line) => line.fixed)
+      .map((line) => line.id);
+    const pool = this.settings.lines
+      .filter((line) => !line.fixed)
+      .map((line) => line.id)
+      .concat(this.settings.distractors.map((line) => line.id));
+
+    return { program, depot: this.shuffleList(pool) };
   }
 
   /**
@@ -215,6 +317,24 @@ export default class ParsonsMode {
       console.warn(
         'H5P.CodeQuestion: Parsons grading needs at least two lines to form '
         + 'an orderable program.',
+      );
+    }
+
+    this.settings.lines.forEach((line) => {
+      if (line.fixed && line.group !== null) {
+        console.warn(
+          `H5P.CodeQuestion: Parsons line ${line.id} is fixed and part of a `
+          + 'block. Fixed lines cannot be rearranged, so the block label is '
+          + 'ignored for them.',
+        );
+      }
+    });
+
+    if (this.settings.lines.length > 1
+      && this.settings.lines.every((line) => line.fixed)) {
+      console.warn(
+        'H5P.CodeQuestion: All Parsons lines are fixed. Nothing is left to '
+        + 'reorder, the task starts solved.',
       );
     }
 
@@ -248,7 +368,9 @@ export default class ParsonsMode {
   /**
    * Grades the arrangement slot by slot. Within a slot the order of its lines
    * is free and lines are compared by their code, so two identical lines can
-   * never make an otherwise correct program unsolvable.
+   * never make an otherwise correct program unsolvable. With distractors the
+   * program must additionally hold exactly the solution lines: surplus
+   * (distractor) or missing (left in the depot) lines fail.
    * @returns {boolean} True when every slot holds its authored lines.
    */
   hasCorrectOrder() {
@@ -277,6 +399,27 @@ export default class ParsonsMode {
     });
   }
 
+  /**
+   * True when the line is a fixed scaffold line pinned into the program.
+   * @param {string} lineId Line id.
+   * @returns {boolean} True when the line is fixed.
+   */
+  isFixedLine(lineId) {
+    const slotIndex = this.slotIndexByLineId.get(lineId);
+    return slotIndex !== undefined && this.slots[slotIndex].fixed === true;
+  }
+
+  /**
+   * Zone (program or depot) a line currently sits in.
+   * @param {string} lineId Line id.
+   * @returns {{order: string[], name: string}} The owning list and its name.
+   */
+  getZone(lineId) {
+    return this.currentParsonsOrder.includes(lineId)
+      ? { order: this.currentParsonsOrder, name: 'program' }
+      : { order: this.currentDepotOrder, name: 'depot' };
+  }
+
   render() {
     const wrapper = document.createElement('fieldset');
     wrapper.className = 'codequestion-parsons';
@@ -288,7 +431,10 @@ export default class ParsonsMode {
 
     const hint = document.createElement('p');
     hint.className = 'codequestion-parsons__hint';
-    hint.textContent = getCodeQuestionL10nValue(this.question.l10n, 'parsonsInstructions');
+    hint.textContent = getCodeQuestionL10nValue(
+      this.question.l10n,
+      this.settings.distractors.length > 0 ? 'parsonsInstructionsDistractors' : 'parsonsInstructions',
+    );
     wrapper.append(hint);
 
     const status = document.createElement('div');
@@ -299,26 +445,42 @@ export default class ParsonsMode {
 
     const list = document.createElement('ol');
     list.className = 'codequestion-parsons-list';
+    list.addEventListener('dragover', (event) => this.handleListDragOver(event, 'program'));
     this.parsonsListElement = list;
     this.parsonsItemElements = new Map();
 
-    this.currentParsonsOrder.forEach((lineId) => {
-      list.append(this.buildItemElement(lineId));
-    });
-
     wrapper.append(list);
+
+    if (this.settings.distractors.length > 0) {
+      const depotLabel = document.createElement('p');
+      depotLabel.className = 'codequestion-parsons__depot-label';
+      depotLabel.textContent = getCodeQuestionL10nValue(this.question.l10n, 'parsonsDepot');
+      wrapper.append(depotLabel);
+
+      const depot = document.createElement('ol');
+      depot.className = 'codequestion-parsons-list codequestion-parsons-depot';
+      depot.addEventListener('dragover', (event) => this.handleListDragOver(event, 'depot'));
+      this.parsonsDepotListElement = depot;
+      wrapper.append(depot);
+    }
+
+    this.reorderListDOM();
     this.parsonsFieldset = wrapper;
 
     return wrapper;
   }
 
-  buildItemElement(lineId) {
-    const line = this.settings.lines.find((candidate) => candidate.id === lineId);
+  buildItemElement(lineId, zone) {
+    const isFixed = this.isFixedLine(lineId);
 
     const li = document.createElement('li');
     li.className = 'codequestion-parsons-item';
-    li.draggable = true;
+    if (isFixed) {
+      li.classList.add('codequestion-parsons-item--fixed');
+    }
     li.dataset.lineId = lineId;
+    li.dataset.zone = zone;
+    li.draggable = !isFixed;
     li.addEventListener('dragstart', (event) => this.handleDragStart(event, lineId));
     li.addEventListener('dragover', (event) => this.handleDragOver(event, lineId));
     li.addEventListener('drop', (event) => this.handleDrop(event));
@@ -332,28 +494,54 @@ export default class ParsonsMode {
     const body = document.createElement('pre');
     body.className = 'codequestion-parsons-item__code';
     const code = document.createElement('code');
-    code.textContent = line?.code || '';
+    code.textContent = this.codeById.get(lineId) || '';
     body.append(code);
 
     const state = document.createElement('span');
     state.className = 'codequestion-parsons-item__state sr-only';
+    if (isFixed) {
+      state.textContent = getCodeQuestionL10nValue(this.question.l10n, 'parsonsFixedLine');
+    }
 
     const controls = document.createElement('span');
     controls.className = 'codequestion-parsons-item__controls';
 
-    const upButton = document.createElement('button');
-    upButton.type = 'button';
-    upButton.className = 'codequestion-parsons-item__move codequestion-parsons-item__move--up';
-    upButton.setAttribute('aria-label', getCodeQuestionL10nValue(this.question.l10n, 'moveItemUp'));
-    upButton.addEventListener('click', () => this.moveItem(lineId, -1));
+    if (!isFixed) {
+      const upButton = document.createElement('button');
+      upButton.type = 'button';
+      upButton.className = 'codequestion-parsons-item__move codequestion-parsons-item__move--up';
+      upButton.setAttribute('aria-label', getCodeQuestionL10nValue(this.question.l10n, 'moveItemUp'));
+      upButton.textContent = '↑';
+      upButton.addEventListener('click', () => this.moveItem(lineId, -1));
 
-    const downButton = document.createElement('button');
-    downButton.type = 'button';
-    downButton.className = 'codequestion-parsons-item__move codequestion-parsons-item__move--down';
-    downButton.setAttribute('aria-label', getCodeQuestionL10nValue(this.question.l10n, 'moveItemDown'));
-    downButton.addEventListener('click', () => this.moveItem(lineId, 1));
+      const downButton = document.createElement('button');
+      downButton.type = 'button';
+      downButton.className = 'codequestion-parsons-item__move codequestion-parsons-item__move--down';
+      downButton.setAttribute('aria-label', getCodeQuestionL10nValue(this.question.l10n, 'moveItemDown'));
+      downButton.textContent = '↓';
+      downButton.addEventListener('click', () => this.moveItem(lineId, 1));
 
-    controls.append(upButton, downButton);
+      controls.append(upButton, downButton);
+    }
+
+    if (zone === 'depot') {
+      const insertButton = document.createElement('button');
+      insertButton.type = 'button';
+      insertButton.className = 'codequestion-parsons-item__move codequestion-parsons-item__move--insert';
+      insertButton.setAttribute('aria-label', getCodeQuestionL10nValue(this.question.l10n, 'parsonsMoveToProgram'));
+      insertButton.textContent = '↥';
+      insertButton.addEventListener('click', () => this.moveToProgram(lineId));
+      controls.append(insertButton);
+    } else if (!isFixed) {
+      const removeButton = document.createElement('button');
+      removeButton.type = 'button';
+      removeButton.className = 'codequestion-parsons-item__move codequestion-parsons-item__move--remove';
+      removeButton.setAttribute('aria-label', getCodeQuestionL10nValue(this.question.l10n, 'parsonsMoveToDepot'));
+      removeButton.textContent = '↧';
+      removeButton.addEventListener('click', () => this.moveToDepot(lineId));
+      controls.append(removeButton);
+    }
+
     li.append(handle, body, state, controls);
 
     this.parsonsItemElements.set(lineId, li);
@@ -362,32 +550,140 @@ export default class ParsonsMode {
   }
 
   /**
-   * Moves a line up/down via the keyboard-accessible controls, reorders the
-   * underlying array and DOM, and announces the new position.
+   * Returns the item element for the line, rebuilding it when its zone
+   * changed, because the controls differ between program and depot.
+   * @param {string} lineId Line id.
+   * @param {string} zone 'program' or 'depot'.
+   * @returns {HTMLElement} The current item element.
+   */
+  getItemElement(lineId, zone) {
+    const existing = this.parsonsItemElements?.get(lineId);
+    if (existing && existing.dataset.zone === zone) {
+      return existing;
+    }
+
+    // The controls differ between zones: drop the stale element of the old
+    // zone, it would otherwise linger in its list forever.
+    existing?.remove?.();
+
+    return this.buildItemElement(lineId, zone);
+  }
+
+  /**
+   * Moves a line up/down within its zone via the keyboard-accessible
+   * controls, reorders the underlying array and DOM, and announces the new
+   * position. Fixed lines block the swap in the program zone.
    * @param {string} lineId Id of the line to move.
    * @param {number} direction -1 to move up, 1 to move down.
    * @returns {void}
    */
   moveItem(lineId, direction) {
-    const fromIndex = this.currentParsonsOrder.indexOf(lineId);
+    const zone = this.getZone(lineId);
+    const fromIndex = zone.order.indexOf(lineId);
     const toIndex = fromIndex + direction;
 
-    if (fromIndex === -1 || toIndex < 0 || toIndex >= this.currentParsonsOrder.length) {
+    if (fromIndex === -1 || toIndex < 0 || toIndex >= zone.order.length) {
       return;
     }
 
-    this.currentParsonsOrder.splice(fromIndex, 1);
-    this.currentParsonsOrder.splice(toIndex, 0, lineId);
+    if (zone.name === 'program'
+      && (this.isFixedLine(lineId) || this.isFixedLine(zone.order[toIndex]))) {
+      return;
+    }
+
+    zone.order.splice(fromIndex, 1);
+    zone.order.splice(toIndex, 0, lineId);
     this.question.answerGiven = true;
 
     this.reorderListDOM();
-    this.announcePosition(toIndex);
+    this.announcePosition(toIndex, zone.order);
     this.focusMoveButton(lineId, direction);
   }
 
   /**
-   * Re-appends the existing line elements in `currentParsonsOrder`, without
-   * recreating them, so DOM identity (and thus event listeners) survives.
+   * Moves a line from the depot into the program, landing at the end of its
+   * own segment (before the next fixed line), so it can never get stuck on
+   * the wrong side of a fixed line. Distractors have no segment and land at
+   * the program end.
+   * @param {string} lineId Id of the line to move.
+   * @returns {void}
+   */
+  moveToProgram(lineId) {
+    if (this.currentParsonsOrder.includes(lineId)) {
+      return;
+    }
+
+    const fromIndex = this.currentDepotOrder.indexOf(lineId);
+    if (fromIndex === -1) {
+      return;
+    }
+
+    this.currentDepotOrder.splice(fromIndex, 1);
+    const insertAt = this.getProgramInsertIndex(lineId);
+    this.currentParsonsOrder.splice(insertAt, 0, lineId);
+    this.question.answerGiven = true;
+
+    this.reorderListDOM();
+    this.announcePosition(insertAt, this.currentParsonsOrder);
+    this.focusZoneButton(lineId, '.codequestion-parsons-item__move--remove');
+  }
+
+  /**
+   * Moves a line from the program back into the depot. Fixed scaffold lines
+   * stay in the program.
+   * @param {string} lineId Id of the line to move.
+   * @returns {void}
+   */
+  moveToDepot(lineId) {
+    if (this.isFixedLine(lineId) || this.currentDepotOrder.includes(lineId)) {
+      return;
+    }
+
+    const fromIndex = this.currentParsonsOrder.indexOf(lineId);
+    if (fromIndex === -1) {
+      return;
+    }
+
+    this.currentParsonsOrder.splice(fromIndex, 1);
+    this.currentDepotOrder.push(lineId);
+    this.question.answerGiven = true;
+
+    this.reorderListDOM();
+    this.announcePosition(this.currentDepotOrder.length - 1, this.currentDepotOrder);
+    this.focusZoneButton(lineId, '.codequestion-parsons-item__move--insert');
+  }
+
+  /**
+   * Index in the program a line from the depot belongs to: after the last
+   * line of its segment, i.e. right before the next fixed slot (which always
+   * sits in the program). Distractors have no authored slot and are appended.
+   * @param {string} lineId Id of the line to insert.
+   * @returns {number} Insertion index in `currentParsonsOrder`.
+   */
+  getProgramInsertIndex(lineId) {
+    const slotIndex = this.slotIndexByLineId.get(lineId);
+    if (slotIndex === undefined) {
+      return this.currentParsonsOrder.length;
+    }
+
+    for (let index = slotIndex + 1; index < this.slots.length; index += 1) {
+      if (!this.slots[index].fixed) {
+        continue;
+      }
+
+      const position = this.currentParsonsOrder.indexOf(this.slots[index].ids[0]);
+      if (position !== -1) {
+        return position;
+      }
+    }
+
+    return this.currentParsonsOrder.length;
+  }
+
+  /**
+   * Re-appends the existing line elements in their current order and zone,
+   * rebuilding only the items whose zone changed, so DOM identity (and thus
+   * most event listeners) survives.
    * @returns {void}
    */
   reorderListDOM() {
@@ -396,34 +692,42 @@ export default class ParsonsMode {
     }
 
     this.currentParsonsOrder.forEach((lineId) => {
-      const element = this.parsonsItemElements.get(lineId);
-      if (element) {
-        this.parsonsListElement.append(element);
-      }
+      this.parsonsListElement.append(this.getItemElement(lineId, 'program'));
     });
+
+    if (this.parsonsDepotListElement) {
+      this.currentDepotOrder.forEach((lineId) => {
+        this.parsonsDepotListElement.append(this.getItemElement(lineId, 'depot'));
+      });
+    }
   }
 
-  announcePosition(index) {
+  announcePosition(index, order) {
     if (!this.parsonsStatusElement) {
       return;
     }
 
     this.parsonsStatusElement.textContent = tCodeQuestion(this.question.l10n, 'itemMovedTo', {
       position: index + 1,
-      total: this.currentParsonsOrder.length,
+      total: order.length,
     });
   }
 
   focusMoveButton(lineId, direction) {
-    const selector = direction < 0
-      ? '.codequestion-parsons-item__move--up'
-      : '.codequestion-parsons-item__move--down';
+    this.focusZoneButton(
+      lineId,
+      direction < 0
+        ? '.codequestion-parsons-item__move--up'
+        : '.codequestion-parsons-item__move--down',
+    );
+  }
 
+  focusZoneButton(lineId, selector) {
     this.parsonsItemElements?.get(lineId)?.querySelector?.(selector)?.focus?.();
   }
 
   handleDragStart(event, lineId) {
-    if (this.parsonsFieldset?.disabled) {
+    if (this.parsonsFieldset?.disabled || this.isFixedLine(lineId)) {
       event.preventDefault();
       return;
     }
@@ -446,20 +750,74 @@ export default class ParsonsMode {
       event.dataTransfer.dropEffect = 'move';
     }
 
-    if (this.draggedParsonsItemId === lineId) {
+    const draggedId = this.draggedParsonsItemId;
+    if (draggedId === lineId) {
       return;
     }
 
-    const fromIndex = this.currentParsonsOrder.indexOf(this.draggedParsonsItemId);
-    const toIndex = this.currentParsonsOrder.indexOf(lineId);
+    const draggedZone = this.getZone(draggedId);
+    const hoveredZone = this.getZone(lineId);
+
+    if (draggedZone.name !== hoveredZone.name) {
+      if (hoveredZone.name === 'program') {
+        this.moveToProgram(draggedId);
+      } else {
+        this.moveToDepot(draggedId);
+      }
+      return;
+    }
+
+    const order = draggedZone.order;
+    const fromIndex = order.indexOf(draggedId);
+    const toIndex = order.indexOf(lineId);
 
     if (fromIndex === -1 || toIndex === -1 || fromIndex === toIndex) {
       return;
     }
 
-    this.currentParsonsOrder.splice(fromIndex, 1);
-    this.currentParsonsOrder.splice(toIndex, 0, this.draggedParsonsItemId);
+    // Fixed scaffold lines never move and nothing may cross them.
+    if (draggedZone.name === 'program') {
+      const from = Math.min(fromIndex, toIndex);
+      const to = Math.max(fromIndex, toIndex);
+      for (let index = from; index <= to; index += 1) {
+        if (this.isFixedLine(order[index])) {
+          return;
+        }
+      }
+    }
+
+    order.splice(fromIndex, 1);
+    order.splice(toIndex, 0, draggedId);
     this.reorderListDOM();
+  }
+
+  /**
+   * Dropping a line onto the other zone's list moves it there (appended in
+   * the depot, at its segment position in the program).
+   * @param {Event} event The dragover event on a zone list.
+   * @param {string} zone 'program' or 'depot'.
+   * @returns {void}
+   */
+  handleListDragOver(event, zone) {
+    if (this.parsonsFieldset?.disabled || !this.draggedParsonsItemId) {
+      return;
+    }
+
+    const draggedZone = this.getZone(this.draggedParsonsItemId);
+    if (draggedZone.name === zone) {
+      return;
+    }
+
+    event.preventDefault();
+    if (event.dataTransfer) {
+      event.dataTransfer.dropEffect = 'move';
+    }
+
+    if (zone === 'program') {
+      this.moveToProgram(this.draggedParsonsItemId);
+    } else {
+      this.moveToDepot(this.draggedParsonsItemId);
+    }
   }
 
   handleDrop(event) {
@@ -470,7 +828,7 @@ export default class ParsonsMode {
   }
 
   handleDragEnd() {
-    this.parsonsListElement
+    this.parsonsFieldset
       ?.querySelectorAll?.('.codequestion-parsons-item.is-dragging')
       ?.forEach((element) => element.classList.remove('is-dragging'));
 
@@ -490,7 +848,10 @@ export default class ParsonsMode {
   }
 
   /**
-   * Marks each line as correctly/incorrectly placed after checking.
+   * Marks each line as correctly/incorrectly placed after checking: program
+   * lines via the slot/LIS logic, surplus program lines (e.g. distractors) as
+   * incorrect, depot lines as correct only when they are distractors the
+   * learner rightly left out.
    * @returns {void}
    */
   applyFeedback() {
@@ -524,13 +885,31 @@ export default class ParsonsMode {
     // A slot and its lines are correct when the slot holds authored lines and
     // belongs to the longest run of slots already in their authored relative
     // order. Everything else has to move.
+    const marked = new Set();
     let cursor = 0;
     this.slots.forEach((slot, index) => {
       const isCorrect = inLongestRun.has(index);
       this.currentParsonsOrder
         .slice(cursor, cursor + slot.ids.length)
-        .forEach((lineId) => mark(lineId, isCorrect));
+        .forEach((lineId) => {
+          mark(lineId, isCorrect);
+          marked.add(lineId);
+        });
       cursor += slot.ids.length;
+    });
+
+    // Surplus program lines beyond the solution slots, e.g. distractors the
+    // learner placed into the program, are always wrong.
+    this.currentParsonsOrder.forEach((lineId) => {
+      if (!marked.has(lineId)) {
+        mark(lineId, false);
+      }
+    });
+
+    // In the depot only distractors are placed correctly; solution lines
+    // left behind are missing from the program.
+    this.currentDepotOrder.forEach((lineId) => {
+      mark(lineId, this.distractorIds.has(lineId));
     });
   }
 
@@ -568,21 +947,25 @@ export default class ParsonsMode {
    */
   clearFeedback() {
     clearExplanation(this.parsonsFieldset);
-    this.parsonsItemElements?.forEach((element) => {
+    this.parsonsItemElements?.forEach((element, lineId) => {
       element.classList.remove('codequestion-parsons-item--correct', 'codequestion-parsons-item--incorrect');
       const state = element.querySelector('.codequestion-parsons-item__state');
       if (state) {
-        state.textContent = '';
+        state.textContent = this.isFixedLine(lineId)
+          ? getCodeQuestionL10nValue(this.question.l10n, 'parsonsFixedLine')
+          : '';
       }
     });
   }
 
   /**
-   * Re-shuffles the line order and clears rendered feedback, e.g. on retry.
+   * Re-shuffles the placement and clears rendered feedback, e.g. on retry.
    * @returns {void}
    */
   reset() {
-    this.currentParsonsOrder = this.buildDisplayOrder(this.getCorrectLineIds());
+    const placement = this.initialPlacement();
+    this.currentParsonsOrder = placement.program;
+    this.currentDepotOrder = placement.depot;
     this.setLocked(false);
     this.clearFeedback();
     this.reorderListDOM();

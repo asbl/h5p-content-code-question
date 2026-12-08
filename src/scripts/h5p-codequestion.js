@@ -123,8 +123,12 @@ export default class CodeQuestion extends H5P.Question {
       this,
       params.gradingSettings?.parsons || {},
       extras?.previousState?.parsonsOrder,
+      extras?.previousState?.parsonsDepot,
     );
-    if (this.isParsonsQuestion() && Array.isArray(extras?.previousState?.parsonsOrder) && extras.previousState.parsonsOrder.length > 0) {
+    if (this.isParsonsQuestion()
+      && ((Array.isArray(extras?.previousState?.parsonsOrder) && extras.previousState.parsonsOrder.length > 0)
+        || (Array.isArray(extras?.previousState?.parsonsDepot) && extras.previousState.parsonsDepot.length > 0))
+    ) {
       this.answerGiven = true;
     }
 
@@ -989,6 +993,9 @@ export default class CodeQuestion extends H5P.Question {
 
     if (this.isParsonsQuestion() && this.answerGiven) {
       state.parsonsOrder = this.parsonsMode.currentParsonsOrder;
+      if (this.parsonsMode.settings.distractors.length > 0) {
+        state.parsonsDepot = this.parsonsMode.currentDepotOrder;
+      }
     }
 
     if (this.isMatchingQuestion() && this.matchingMode.hasAnswer()) {
