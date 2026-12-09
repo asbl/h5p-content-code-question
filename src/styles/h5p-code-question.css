@@ -429,10 +429,14 @@
     background: #fff;
     color: #0f172a;
     cursor: grab;
+    /* Vertical scrolling stays possible; horizontal/long presses drag the line. */
+    touch-action: pan-y;
 }
 
 .h5p-codequestion .codequestion-parsons-item.is-dragging {
     opacity: 0.5;
+    /* Let touch hit-testing see the item below the dragged one. */
+    pointer-events: none;
 }
 
 .h5p-codequestion .codequestion-parsons-item:focus-within {
@@ -455,6 +459,7 @@
     line-height: 1.5;
     white-space: pre;
     tab-size: 4;
+    transition: padding-left 0.12s ease;
 }
 
 .h5p-codequestion .codequestion-parsons-item__controls {

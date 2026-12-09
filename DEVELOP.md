@@ -96,6 +96,37 @@ Both variants compose: fixed lines give the depot variant its scaffold and
 keep the insertion order sane. Content without distractors keeps the classic
 reorder interaction and the old persisted state format.
 
+### Indentation as part of the task
+
+With `indentationTask` the authored indentation becomes the answer instead of
+the given text: lines render stripped of leading whitespace and learners set
+each line's indent level with indent/outdent buttons (clamped to
+`maxIndentLevel`, one level past the deepest authored line, so mistakes are
+possible). The level unit is the smallest positive authored indent (tabs count
+as four spaces, matching the player's `tab-size: 4`); non-multiples are
+rounded and warned about. Grading compares `(level, stripped code)` keys per
+slot, so identical lines at different depths are no longer interchangeable.
+Fixed lines keep their authored level and have no indent buttons. Indent
+levels persist as `parsonsIndents` next to `parsonsOrder`/`parsonsDepot`.
+
+### Touch dragging
+
+HTML5 drag and drop does not fire on touchscreens, so each line also listens
+for pointer events: mouse pointers are left to native DnD, touch/pen drags
+start after an 8px threshold and then reuse the same reorder/zone-move logic
+via `elementFromPoint` (`touch-action: pan-y` keeps vertical scrolling, the
+dragged element gets `pointer-events: none` while dragging).
+
+### Exposing Parsons in subclasses
+
+`parsons` lives in the `gradingSettings` semantics of every question type that
+extends CodeQuestion (Python, SQL, Java, Automata), with a code widget in the
+question's language (plain text for automata). Subclasses that normalize the
+grading method themselves (AutomataQuestion) must whitelist `'parsons'` and
+defer `checkAction`/`getScore`/`buildResultStatement` to CodeQuestion's form
+logic, guarded with `typeof this.isParsonsQuestion === 'function'` because
+hosts may serve an older cached CodeQuestion.
+
 Add the field to any subclass that exposes `parsons`, mirror it in the
 `language/*.json` files, and bump the pinned `H5P.CodeQuestion` version so
 subclasses cannot run with a base class that ignores `orderGroup`.

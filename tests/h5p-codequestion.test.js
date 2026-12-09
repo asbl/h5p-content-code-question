@@ -3084,6 +3084,161 @@ describe('Parsons grading', () => {
       .toEqual(['distractor_0', 'distractor_1', 'line_0', 'line_2']);
   });
 
+  const createIndentQuestion = (extras = {}) => createParsonsQuestion({
+    gradingSettings: {
+      gradingMethod: 'parsons',
+      parsons: {
+        indentationTask: true,
+        lines: [
+          { code: 'for n in numbers:' },
+          { code: '    total += n' },
+          { code: 'print(total)' },
+        ],
+      },
+    },
+  }, extras);
+
+  it('grades indentation as part of the task when enabled', () => {
+    const question = createIndentQuestion();
+    const mode = question.parsonsMode;
+
+    expect(mode.indentationTask).toBe(true);
+    expect(mode.indentUnit).toBe(4);
+    expect(mode.settings.lines.map((line) => line.indentLevel)).toEqual([0, 1, 0]);
+    expect(mode.settings.lines.map((line) => line.stripped)).toEqual([
+      'for n in numbers:', 'total += n', 'print(total)',
+    ]);
+
+    // Correct order but everything at level 0: wrong, the loop body must be indented.
+    mode.currentParsonsOrder = ['line_0', 'line_1', 'line_2'];
+    expect(mode.hasCorrectOrder()).toBe(false);
+
+    mode.changeIndent('line_1', 1);
+    expect(mode.currentIndents.get('line_1')).toBe(1);
+    expect(mode.hasCorrectOrder()).toBe(true);
+    expect(question.getScore()).toBe(1);
+
+    // Over-indenting is a mistake, clamped at maxIndentLevel.
+    mode.changeIndent('line_1', 1);
+    mode.changeIndent('line_1', 1);
+    expect(mode.currentIndents.get('line_1')).toBe(2);
+    expect(mode.hasCorrectOrder()).toBe(false);
+    mode.changeIndent('line_1', -1);
+    mode.changeIndent('line_1', -1);
+    mode.changeIndent('line_1', -1);
+    expect(mode.currentIndents.get('line_1')).toBe(0);
+    expect(mode.hasCorrectOrder()).toBe(false);
+  });
+
+  it('renders stripped code with indent buttons and persists indent levels', () => {
+    const question = createIndentQuestion();
+    question.setContent = vi.fn();
+    question.addButton = vi.fn();
+
+    question.registerDomElements();
+    const mode = question.parsonsMode;
+
+    const body = mode.parsonsItemElements.get('line_1').querySelector('.codequestion-parsons-item__code');
+    expect(body.querySelector('code').textContent).toBe('total += n');
+    expect(body.style.paddingLeft).toBe('0em');
+
+    mode.parsonsItemElements.get('line_1').querySelector('.codequestion-parsons-item__move--indent').click();
+    expect(body.style.paddingLeft).toBe('1.5em');
+    expect(question.getAnswerGiven()).toBe(true);
+
+    question.answerGiven = true;
+    expect(question.getState()).toEqual({
+      parsonsOrder: mode.currentParsonsOrder,
+      parsonsIndents: { line_0: 0, line_1: 1, line_2: 0 },
+    });
+
+    const reloaded = createIndentQuestion({
+      previousState: {
+        parsonsOrder: ['line_0', 'line_1', 'line_2'],
+        parsonsIndents: { line_0: 0, line_1: 1, line_2: 0 },
+      },
+    });
+    expect(reloaded.parsonsMode.currentIndents.get('line_1')).toBe(1);
+    expect(reloaded.parsonsMode.hasCorrectOrder()).toBe(true);
+
+    mode.reset();
+    expect(mode.currentIndents.get('line_1')).toBe(0);
+    expect(mode.hasCorrectOrder()).toBe(false);
+  });
+
+  it('keeps fixed scaffold lines at their authored indent', () => {
+    const question = createParsonsQuestion({
+      gradingSettings: {
+        gradingMethod: 'parsons',
+        parsons: {
+          indentationTask: true,
+          lines: [
+            { code: 'if ok:' },
+            { code: '    print(1)', fixed: true },
+            { code: 'print(2)' },
+          ],
+        },
+      },
+    });
+    const mode = question.parsonsMode;
+
+    expect(mode.currentIndents.get('line_1')).toBe(1);
+    mode.changeIndent('line_1', -1);
+    expect(mode.currentIndents.get('line_1')).toBe(1);
+
+    mode.currentParsonsOrder = ['line_0', 'line_1', 'line_2'];
+    expect(mode.hasCorrectOrder()).toBe(true);
+  });
+
+  it('reorders lines via touch pointer events, not for mouse or buttons', () => {
+    const question = createParsonsQuestion();
+    question.setContent = vi.fn();
+    question.addButton = vi.fn();
+    question.registerDomElements();
+    const mode = question.parsonsMode;
+    mode.currentParsonsOrder = ['line_0', 'line_1', 'line_2', 'line_3'];
+
+    const itemOf = (id) => mode.parsonsItemElements.get(id);
+    const pointerEvent = (type, x, y, target) => {
+      const event = new window.Event(type, { bubbles: true });
+      event.pointerType = 'touch';
+      event.clientX = x;
+      event.clientY = y;
+      if (target) {
+        Object.defineProperty(event, 'target', { value: target });
+      }
+      return event;
+    };
+
+    // Mouse pointers keep using native HTML5 drag and drop.
+    itemOf('line_3').dispatchEvent(Object.assign(pointerEvent('pointerdown', 5, 100), { pointerType: 'mouse' }));
+    expect(mode.pointerDrag).toBeNull();
+
+    // Pressing a button must not start a drag.
+    mode.handlePointerDown(pointerEvent('pointerdown', 5, 100, itemOf('line_3').querySelector('button')), 'line_3');
+    expect(mode.pointerDrag).toBeNull();
+
+    // A real touch drag moves the line to the hovered position.
+    const original = document.elementFromPoint;
+    document.elementFromPoint = () => itemOf('line_0');
+    try {
+      mode.handlePointerDown(pointerEvent('pointerdown', 5, 100, itemOf('line_3')), 'line_3');
+      expect(mode.pointerDrag).not.toBeNull();
+
+      window.dispatchEvent(pointerEvent('pointermove', 5, 20));
+      expect(mode.currentParsonsOrder).toEqual(['line_3', 'line_0', 'line_1', 'line_2']);
+      expect(question.getAnswerGiven()).toBe(false);
+
+      window.dispatchEvent(pointerEvent('pointerup', 5, 20));
+      expect(question.getAnswerGiven()).toBe(true);
+      expect(mode.pointerDrag).toBeNull();
+      expect(mode.draggedParsonsItemId).toBeNull();
+    }
+    finally {
+      document.elementFromPoint = original;
+    }
+  });
+
   it('sends Parsons answered before completed during check', async () => {
     const question = createParsonsQuestion();
     const events = [];
