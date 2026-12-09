@@ -457,6 +457,37 @@ export default class ParsonsMode {
       );
     }
 
+    // Fixed slots pin their segment boundaries, so only the movable runs
+    // between them produce different shuffles. A single possible arrangement
+    // means the task starts solved.
+    let arrangements = 1;
+    let runLength = 0;
+    const flushRun = () => {
+      if (runLength > 1) {
+        let factorial = 1;
+        for (let i = 2; i <= runLength; i += 1) {
+          factorial *= i;
+        }
+        arrangements *= factorial;
+      }
+      runLength = 0;
+    };
+    this.slots.forEach((slot) => {
+      if (slot.fixed) {
+        flushRun();
+        return;
+      }
+      runLength += 1;
+    });
+    flushRun();
+
+    if (this.settings.lines.length > 1 && arrangements <= 1) {
+      console.warn(
+        'H5P.CodeQuestion: Fixed Parsons lines leave only one possible '
+        + 'arrangement, the task starts solved.',
+      );
+    }
+
     if (this.indentationTask) {
       if (!this.settings.lines.some((line) => line.indentLevel > 0)) {
         console.warn(
@@ -1074,6 +1105,12 @@ export default class ParsonsMode {
     }
     if (event.target?.closest?.('button')) {
       return;
+    }
+
+    // A previous drag never saw its pointerup (e.g. a second finger): end it
+    // first so its window listeners are not leaked.
+    if (this.pointerDrag) {
+      this.endPointerDrag(false);
     }
 
     const startX = event.clientX || 0;

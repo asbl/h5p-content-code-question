@@ -3239,6 +3239,56 @@ describe('Parsons grading', () => {
     }
   });
 
+  it('warns when fixed lines leave only one possible arrangement', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      // The fixed middle line pins both neighbours into single-slot
+      // segments, so the only arrangement is the authored one.
+      createParsonsQuestion({
+        gradingSettings: {
+          gradingMethod: 'parsons',
+          parsons: {
+            lines: [
+              { code: 'a = 1' },
+              { code: 'b = 2', fixed: true },
+              { code: 'print(a, b)' },
+            ],
+          },
+        },
+      });
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('starts solved'));
+    }
+    finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('ends a stale pointer drag when a new one starts without pointerup', () => {
+    const question = createParsonsQuestion();
+    question.setContent = vi.fn();
+    question.addButton = vi.fn();
+    question.registerDomElements();
+    const mode = question.parsonsMode;
+
+    const pointerEvent = (x, y) => {
+      const event = new window.Event('pointerdown', { bubbles: true });
+      event.pointerType = 'touch';
+      event.clientX = x;
+      event.clientY = y;
+      return event;
+    };
+
+    mode.handlePointerDown(pointerEvent(5, 100), 'line_0');
+    expect(mode.pointerDrag?.lineId).toBe('line_0');
+
+    mode.handlePointerDown(pointerEvent(9, 200), 'line_1');
+    expect(mode.pointerDrag?.lineId).toBe('line_1');
+
+    window.dispatchEvent(Object.assign(new window.Event('pointerup'), { pointerType: 'touch' }));
+    expect(mode.pointerDrag).toBeNull();
+    expect(mode.pointerDragCleanup).toBeNull();
+  });
+
   it('sends Parsons answered before completed during check', async () => {
     const question = createParsonsQuestion();
     const events = [];
