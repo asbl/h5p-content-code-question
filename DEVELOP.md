@@ -111,11 +111,19 @@ levels persist as `parsonsIndents` next to `parsonsOrder`/`parsonsDepot`.
 
 ### Touch dragging
 
-HTML5 drag and drop does not fire on touchscreens, so each line also listens
-for pointer events: mouse pointers are left to native DnD, touch/pen drags
-start after an 8px threshold and then reuse the same reorder/zone-move logic
-via `elementFromPoint` (`touch-action: pan-y` keeps vertical scrolling, the
+HTML5 drag and drop does not fire on touchscreens, so each sortable list
+(Parsons lines and sort items) also listens for pointer events: mouse
+pointers are left to native DnD, touch/pen drags start after an 8px
+threshold and then reuse the same reorder/zone-move logic via
+`elementFromPoint` (`touch-action: pan-y` keeps vertical scrolling, the
 dragged element gets `pointer-events: none` while dragging).
+
+### Parsons xAPI extensions
+
+The sequencing `response` is the program order. When distractors or the
+indentation task are configured, the full answer additionally lands in
+result extensions: `.../extension/parsons/depot` (depot order) and
+`.../extension/parsons/indents` (line id to indent level).
 
 ### Exposing Parsons in subclasses
 

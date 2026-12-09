@@ -19,6 +19,8 @@ export default class SortItemsMode {
     this.sortItemElements = null;
     this.sortFieldset = null;
     this.draggedSortItemId = null;
+    this.pointerDrag = null;
+    this.pointerDragCleanup = null;
   }
 
   normalizeSettings(settings = {}) {
@@ -146,6 +148,8 @@ export default class SortItemsMode {
     li.addEventListener('dragover', (event) => this.handleDragOver(event, itemId));
     li.addEventListener('drop', (event) => this.handleDrop(event));
     li.addEventListener('dragend', () => this.handleDragEnd());
+    // Touch/pen dragging: HTML5 drag events do not fire on touchscreens.
+    li.addEventListener('pointerdown', (event) => this.handlePointerDown(event, itemId));
 
     const handle = document.createElement('span');
     handle.className = 'codequestion-sort-item__handle';
@@ -167,12 +171,14 @@ export default class SortItemsMode {
     upButton.type = 'button';
     upButton.className = 'codequestion-sort-item__move codequestion-sort-item__move--up';
     upButton.setAttribute('aria-label', getCodeQuestionL10nValue(this.question.l10n, 'moveItemUp'));
+    upButton.textContent = '↑';
     upButton.addEventListener('click', () => this.moveItem(itemId, -1));
 
     const downButton = document.createElement('button');
     downButton.type = 'button';
     downButton.className = 'codequestion-sort-item__move codequestion-sort-item__move--down';
     downButton.setAttribute('aria-label', getCodeQuestionL10nValue(this.question.l10n, 'moveItemDown'));
+    downButton.textContent = '↓';
     downButton.addEventListener('click', () => this.moveItem(itemId, 1));
 
     controls.append(upButton, downButton);
@@ -297,6 +303,105 @@ export default class SortItemsMode {
       ?.forEach((element) => element.classList.remove('is-dragging'));
 
     this.draggedSortItemId = null;
+  }
+
+  /**
+   * Starts a touch/pen drag. Mouse pointers keep using native HTML5 drag and
+   * drop, so the two mechanisms never compete.
+   * @param {PointerEvent} event The pointerdown event.
+   * @param {string} itemId Id of the item under the pointer.
+   * @returns {void}
+   */
+  handlePointerDown(event, itemId) {
+    if (this.sortFieldset?.disabled) {
+      return;
+    }
+    if (event.pointerType === 'mouse') {
+      return;
+    }
+    if (event.target?.closest?.('button')) {
+      return;
+    }
+
+    // A previous drag never saw its pointerup (e.g. a second finger): end it
+    // first so its window listeners are not leaked.
+    if (this.pointerDrag) {
+      this.endPointerDrag(false);
+    }
+
+    const startX = event.clientX || 0;
+    const startY = event.clientY || 0;
+    this.pointerDrag = { itemId, startX, startY, active: false, lastHoverId: null };
+
+    const move = (moveEvent) => this.handlePointerMove(moveEvent);
+    const up = () => this.endPointerDrag(true);
+    const cancel = () => this.endPointerDrag(false);
+
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerup', up);
+    window.addEventListener('pointercancel', cancel);
+    this.pointerDragCleanup = () => {
+      window.removeEventListener('pointermove', move);
+      window.removeEventListener('pointerup', up);
+      window.removeEventListener('pointercancel', cancel);
+    };
+  }
+
+  /**
+   * Tracks an active touch/pen drag: after a small movement threshold the
+   * dragged item follows the pointer and reorders exactly like HTML5
+   * dragover.
+   * @param {PointerEvent} event The pointermove event.
+   * @returns {void}
+   */
+  handlePointerMove(event) {
+    const drag = this.pointerDrag;
+    if (!drag || this.sortFieldset?.disabled) {
+      return;
+    }
+
+    if (!drag.active) {
+      const distance = Math.hypot(
+        (event.clientX || 0) - drag.startX,
+        (event.clientY || 0) - drag.startY,
+      );
+      if (distance < 8) {
+        return;
+      }
+
+      drag.active = true;
+      this.draggedSortItemId = drag.itemId;
+      this.sortItemElements?.get(drag.itemId)?.classList.add('is-dragging');
+    }
+
+    const element = document.elementFromPoint?.(event.clientX, event.clientY);
+    const item = element?.closest?.('.codequestion-sort-item');
+
+    if (item?.dataset.itemId
+      && item.dataset.itemId !== drag.itemId
+      && item.dataset.itemId !== drag.lastHoverId) {
+      drag.lastHoverId = item.dataset.itemId;
+      this.handleDragOver({ preventDefault: () => {}, dataTransfer: null }, item.dataset.itemId);
+    }
+  }
+
+  /**
+   * Ends a touch/pen drag, committing the answer when the drag was active.
+   * @param {boolean} commit True on pointerup, false on pointercancel.
+   * @returns {void}
+   */
+  endPointerDrag(commit) {
+    const drag = this.pointerDrag;
+    this.pointerDrag = null;
+    this.pointerDragCleanup?.();
+    this.pointerDragCleanup = null;
+
+    if (drag?.active) {
+      if (commit) {
+        this.question.answerGiven = true;
+      }
+      this.handleDragEnd();
+    }
   }
 
   /**

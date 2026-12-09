@@ -1958,6 +1958,73 @@ describe('CodeQuestion', () => {
     expect(question.getState().sortOrder).toEqual(['item_1', 'item_0']);
   });
 
+  it('reorders sort items via touch pointer events, not for mouse or buttons', () => {
+    const originalMarkdown = H5P.Markdown;
+    H5P.Markdown = class MarkdownMock {
+      constructor(markdown) {
+        this.markdown = markdown;
+      }
+
+      getMarkdownDiv() {
+        const div = document.createElement('div');
+        div.textContent = this.markdown;
+        return div;
+      }
+    };
+
+    try {
+      const question = new CodeQuestion({
+        contentType: 'text_only',
+        gradingSettings: {
+          gradingMethod: 'sortItems',
+          sortItems: { items: [{ text: 'First' }, { text: 'Second' }, { text: 'Third' }] },
+        },
+      }, 1);
+      question.setContent = vi.fn();
+      question.addButton = vi.fn();
+      question.registerDomElements();
+      const mode = question.sortItemsMode;
+      mode.currentSortOrder = ['item_0', 'item_1', 'item_2'];
+
+      const itemOf = (id) => mode.sortItemElements.get(id);
+      const pointerEvent = (type, x, y, target) => {
+        const event = new window.Event(type, { bubbles: true });
+        event.pointerType = 'touch';
+        event.clientX = x;
+        event.clientY = y;
+        if (target) {
+          Object.defineProperty(event, 'target', { value: target });
+        }
+        return event;
+      };
+
+      mode.handlePointerDown(Object.assign(pointerEvent('pointerdown', 5, 100), { pointerType: 'mouse' }), 'item_2');
+      expect(mode.pointerDrag).toBeNull();
+
+      mode.handlePointerDown(pointerEvent('pointerdown', 5, 100, itemOf('item_2').querySelector('button')), 'item_2');
+      expect(mode.pointerDrag).toBeNull();
+
+      const original = document.elementFromPoint;
+      document.elementFromPoint = () => itemOf('item_0');
+      try {
+        mode.handlePointerDown(pointerEvent('pointerdown', 5, 100, itemOf('item_2')), 'item_2');
+        window.dispatchEvent(pointerEvent('pointermove', 5, 20));
+        expect(mode.currentSortOrder).toEqual(['item_2', 'item_0', 'item_1']);
+        expect(question.getAnswerGiven()).toBe(false);
+
+        window.dispatchEvent(pointerEvent('pointerup', 5, 20));
+        expect(question.getAnswerGiven()).toBe(true);
+        expect(mode.pointerDrag).toBeNull();
+      }
+      finally {
+        document.elementFromPoint = original;
+      }
+    }
+    finally {
+      H5P.Markdown = originalMarkdown;
+    }
+  });
+
   it('requires the exact original order for sort grading', () => {
     const question = new CodeQuestion({
       gradingSettings: {
@@ -3287,6 +3354,28 @@ describe('Parsons grading', () => {
     window.dispatchEvent(Object.assign(new window.Event('pointerup'), { pointerType: 'touch' }));
     expect(mode.pointerDrag).toBeNull();
     expect(mode.pointerDragCleanup).toBeNull();
+  });
+
+  it('reports depot and indent levels as xAPI result extensions when configured', () => {
+    const question = createDistractorQuestion();
+    question.parsonsMode.moveToProgram('line_2');
+
+    let result = question.buildResultStatement();
+    expect(result.response).toBe('line_1[,]line_2');
+    expect(result.extensions['https://opencoding.de/xapi/extension/parsons/depot'].split('[,]').sort())
+      .toEqual(['distractor_0', 'distractor_1', 'line_0']);
+    expect(result.extensions['https://opencoding.de/xapi/extension/parsons/indents']).toBeUndefined();
+
+    const indentQuestion = createIndentQuestion();
+    indentQuestion.parsonsMode.changeIndent('line_1', 1);
+    result = indentQuestion.buildResultStatement();
+    expect(result.extensions['https://opencoding.de/xapi/extension/parsons/indents'])
+      .toEqual({ line_0: 0, line_1: 1, line_2: 0 });
+    expect(result.extensions['https://opencoding.de/xapi/extension/parsons/depot']).toBeUndefined();
+
+    const plain = createParsonsQuestion();
+    result = plain.buildResultStatement();
+    expect(result.extensions).toBeUndefined();
   });
 
   it('sends Parsons answered before completed during check', async () => {

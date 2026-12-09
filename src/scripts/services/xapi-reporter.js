@@ -47,6 +47,24 @@ export default class XAPIReporter {
       };
     }
 
+    if (typeof question.isParsonsQuestion === 'function' && question.isParsonsQuestion()) {
+      const mode = question.parsonsMode;
+      // The sequencing response is the program order; depot and indent
+      // levels go into extensions so analytics can see the full answer.
+      if (mode.settings.distractors.length > 0) {
+        result.extensions = {
+          ...result.extensions,
+          'https://opencoding.de/xapi/extension/parsons/depot': mode.currentDepotOrder.join('[,]'),
+        };
+      }
+      if (mode.indentationTask) {
+        result.extensions = {
+          ...result.extensions,
+          'https://opencoding.de/xapi/extension/parsons/indents': Object.fromEntries(mode.currentIndents),
+        };
+      }
+    }
+
     return result;
   }
 
